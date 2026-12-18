@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 
 - Added a Minimize to Tray option to the View menu that defaults to on and remembers your choice between sessions.
+- Added filters to include or exclude indexed tags in bookmarks, search results, and collage notifications.
+- Added separate tabs for browsing torrents from subscribed collage notifications.
+
+### Changed
+
+- Changed search results and collage notifications to use the same cover grid as bookmarks.
 
 ## [0.2.0] - 2026-12-18
 
