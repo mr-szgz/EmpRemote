@@ -95,8 +95,14 @@ class Cache:
                     db.executemany(
                         "INSERT INTO collages VALUES (?,?,?,?,?)",
                         [
-                            (account, page, index, name, [title for title, _ in titles])
-                            for index, (name, titles) in enumerate(rows)
+                            (
+                                account,
+                                page,
+                                index,
+                                name,
+                                [torrent.title for torrent in torrents],
+                            )
+                            for index, (name, torrents) in enumerate(rows)
                         ],
                     )
             else:

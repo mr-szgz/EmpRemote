@@ -143,7 +143,7 @@ def test_search_and_collages():
     </tr></table></div>""",
         "html.parser",
     )
-    assert tracker.collages(soup) == [("Collection", [("Result", 32)])]
+    assert tracker.collages(soup) == [("Collection", tracker.search_results(soup))]
     assert tracker.search_results(soup) == [
         tracker.Torrent("Result", "2 GiB", "27", "3", "/download", "", 32)
     ]
@@ -252,7 +252,15 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
         "test.invalid/1",
         "Collages",
         1,
-        [("Collection", [("First", 31), ("Second", 32)])],
+        [
+            (
+                "Collection",
+                [
+                    tracker.Torrent(title, "", "", "", "", "", number)
+                    for title, number in [("First", 31), ("Second", 32)]
+                ],
+            )
+        ],
     )
     cache.store_page(
         "test.invalid/1",

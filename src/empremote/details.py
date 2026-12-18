@@ -135,11 +135,19 @@ def read_details(cache, site, number, refresh, *, report):
     return details, False
 
 
-def index_detail(cache, site, number, index, total, *, report):
+def index_details(cache, site, numbers, index, total, *, report):
+    """Process cached rows together, yielding the worker after each tracker lookup."""
+
     def progress(message, done=0, steps=0):
         report(f"Torrent {number} - {message}", index, total)
 
-    with _lookup_lock:
-        _, cached = read_details(cache, site, number, False, report=progress)
-    report(f"Indexed torrent {number}", index + 1, total)
-    return cached
+    batch = []
+    for number in numbers:
+        with _lookup_lock:
+            data, cached = read_details(cache, site, number, False, report=progress)
+        batch.append(data)
+        index += 1
+        report(f"Indexed torrent {number}", index, total)
+        if not cached:
+            return batch, False
+    return batch, True

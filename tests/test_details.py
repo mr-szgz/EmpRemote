@@ -67,7 +67,7 @@ def window(qtbot, monkeypatch, tmp_path):
         17,
         "Demo",
         SITE + "/cover",
-        {"Size": "1 GiB"},
+        {"Size": "1 GiB", "Tags": "demo"},
         [SITE + "/image.jpg"],
         "**Hello**",
         [["Demo", "1 GiB"]],
@@ -140,7 +140,7 @@ def test_load_all(window, qtbot, monkeypatch):
         assert host == site
         indexed.append(number)
         report("Reading properties", 2, 4)
-        return details.Details(number, str(number), "", {}, [], "", [])
+        return details.Details(number, str(number), "", {"Tags": ""}, [], "", [])
 
     monkeypatch.setattr(tracker, "fetch", fetch)
     monkeypatch.setattr(details, "get_torrent", get_torrent)
@@ -173,7 +173,7 @@ def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
     rows = [
         tracker.Torrent(str(i), "", "", "", "", SITE + "/cover", i) for i in (18, 19)
     ]
-    fetch = Mock(return_value=details.Details(18, "Demo", "", {}, [], "", []))
+    fetch = Mock(return_value=details.Details(18, "Demo", "", {"Tags": ""}, [], "", []))
     monkeypatch.setattr(details, "get_torrent", fetch)
     page.render(tracker.Listing(window.site(), rows, {}, {}))
     assert not page.more.isEnabled()
@@ -193,17 +193,17 @@ def test_open_from_list(window, qtbot, index):
     row = tracker.Torrent(
         "Demo", "1 GiB", "3", "2", "/download", "https://test.invalid/cover", 17
     )
-    rows = [("Collection", [("Demo", 17)])] if index == 1 else [row]
+    rows = [("Collection", [row])] if index == 1 else [row]
     tab.render(tracker.Listing(SITE, rows, {}, {}))
     w.tabs.setCurrentWidget(tab)
-    item = tab.view.item(0) if index == 0 else tab.view.topLevelItem(0)
+    item = tab.view.item(0) if index != 1 else tab.view.topLevelItem(0)
     if index == 1:
         item = item.child(0)
     tab.view.setCurrentItem(item)
     qtbot.waitUntil(lambda: w.details.data is not None)
     assert w.details.data.number == 17
     stale = w.details.generation
-    if index == 0:
+    if index != 1:
         tab.view.itemDoubleClicked.emit(item)
     else:
         tab.view.itemDoubleClicked.emit(item, 0)
@@ -211,3 +211,132 @@ def test_open_from_list(window, qtbot, index):
     w.tabs.setCurrentWidget(w.status_page)
     w.details.receive(stale, None)
     assert w.details.data is None
+
+
+def grid_listing(window, numbers):
+    rows = [
+        tracker.Torrent(str(n), "1 GiB", "2", "0", f"/get/{n}", "", n) for n in numbers
+    ]
+    return tracker.Listing(window.site(), rows, {}, {})
+
+
+def cache_tags(window, number, tags):
+    data = details.Details(
+        number, str(number), SITE + "/cover", {"Tags": tags}, [], "", []
+    )
+    window.cache.store_details(window.site(), number, asdict(data))
+
+
+def test_shared_grid_tags(window, qtbot):
+    cache_tags(window, 18, "blue, demo, blue")
+    cache_tags(window, 19, "blue")
+    page, _, search = window.pages
+    page.render(grid_listing(window, [17, 18, 18, 19]))
+    window.tabs.setCurrentWidget(page)
+    tags = page.tags
+    qtbot.waitUntil(lambda: page.index_position == 3)
+    assert tags.index == {"demo": {17, 18}, "blue": {18, 19}}
+    assert tags.items["blue"].text() == "blue (2)"
+
+    def visible():
+        return [n for n, item in page.view.numbers.items() if not item.isHidden()]
+
+    def click(name, modifier=Qt.NoModifier):
+        rect = tags.list.visualItemRect(tags.items[name])
+        qtbot.mouseClick(
+            tags.list.viewport(), Qt.LeftButton, modifier, pos=rect.center()
+        )
+
+    page.view.selectAll()
+    tags.search.setText("BLU")
+    assert tags.items["demo"].isHidden()
+    assert tags.summary.text() == "1"
+    assert visible() == [17, 18, 19]
+    click("blue")
+    assert visible() == [18, 19]
+    assert [row.number for row in page.selected()] == [18, 19]
+    tags.search.clear()
+    click("demo")
+    assert visible() == [18]
+    click("demo", Qt.ControlModifier)
+    assert visible() == [19]
+    assert not page.remove.isEnabled()
+    assert not page.download.isEnabled()
+    tags.invert.click()
+    assert visible() == [17]
+    tags.clear.click()
+    assert visible() == [17, 18, 19]
+    click("demo", Qt.ControlModifier)
+    assert visible() == [19]
+    qtbot.keyClick(tags.list, Qt.Key_Space, Qt.ControlModifier)
+    assert visible() == [17, 18, 19]
+    click("blue", Qt.ControlModifier)
+    cache_tags(window, 20, "green, demo")
+    page.render(grid_listing(window, [19, 20]), append=True)
+    assert visible() == [17]
+    qtbot.waitUntil(lambda: page.index_position == 4)
+    assert visible() == [17, 20]
+    tags.clear.click()
+    click("demo")
+    assert visible() == [17, 18, 20]
+    assert tags.items["demo"].text() == "demo (3)  (included)"
+
+    search.render(grid_listing(window, [19]))
+    window.tabs.setCurrentWidget(search)
+    qtbot.waitUntil(lambda: search.index_position == 1)
+    assert search.tags.index == {"blue": {19}}
+    assert not search.view.item(0).isHidden()
+    assert search.view.pending[0] == SITE + "/cover"
+    assert not hasattr(search, "remove")
+    search.render(grid_listing(window, [17]))
+    qtbot.waitUntil(lambda: search.index_position == 1)
+    assert search.tags.index == {"demo": {17}}
+    window.tabs.setCurrentWidget(page)
+    assert visible() == [17, 18, 20]
+    window.host.setCurrentText(SITE)
+    assert not page.tags.index and not search.tags.index
+    assert not tags.included
+
+
+def test_collage_grid(window, qtbot):
+    collages = window.pages[1]
+    rows = grid_listing(window, [17]).rows
+    collages.render(tracker.Listing(window.site(), [("Collection", rows)], {}, {}))
+    window.tabs.setCurrentWidget(collages)
+    collages.view.itemDoubleClicked.emit(collages.view.topLevelItem(0), 0)
+    grid = window.tabs.currentWidget()
+    assert isinstance(grid, app.TorrentGrid)
+    assert window.tabs.tabText(window.tabs.currentIndex()) == "Collection"
+    qtbot.waitUntil(lambda: grid.tags.index == {"demo": {17}})
+    grid.view.selectAll()
+    assert grid.selected() == rows
+    assert grid.download.isEnabled()
+    grid.view.itemDoubleClicked.emit(grid.view.item(0))
+    assert window.tabs.currentWidget().number == 17
+    window.close_tab(grid)
+    assert window.tabs.indexOf(grid) == -1
+
+
+def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
+    from threading import Event
+
+    started = Event()
+    release = Event()
+
+    def fetch(number, site, *, report):
+        started.set()
+        release.wait(timeout=3)
+        return details.Details(
+            number, "Old", SITE + "/cover", {"Tags": "old"}, [], "", []
+        )
+
+    monkeypatch.setattr(details, "get_torrent", fetch)
+    search = window.pages[2]
+    window.tabs.setCurrentWidget(search)
+    search.render(grid_listing(window, [21]))
+    qtbot.waitUntil(started.is_set)
+    search.render(grid_listing(window, [17]))
+    release.set()
+    qtbot.waitUntil(lambda: search.index_position == 1)
+    assert search.tags.index == {"demo": {17}}
+    assert list(search.view.numbers) == [17]
