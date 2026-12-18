@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-18
+
+### Fixed
+
+- Opening EmpRemote again now restores the existing window, including when minimized to the system tray, and prevents duplicate tray icons.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
