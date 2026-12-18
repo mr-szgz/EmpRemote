@@ -16,6 +16,8 @@ PAGE = b"""
 <table class="boxstat"><tr><td>Example <span class="time">Today</span></td></tr></table>
 <table><tr class="group_torrent" id="torrent42">
 <td><div class="cats_icon">Movie</div></td><td>Demo</td><td>1 GiB</td><td>20</td><td>12</td><td>3</td></tr></table>
+<table><tr><td class="filetypes"><span title="Video"></span><span title="Text"></span></td></tr></table>
+<table id="collages"><tr><td><a>One, Two</a><a>Three</a></td></tr></table>
 <div id="files_42"><table><tr><td>Sample</td><td>1 GiB</td></tr></table></div>
 <div id="descbox"><div class="body"><strong>Description</strong><img class="scale_image" src="/first.jpg">
 <blockquote><a href="https://img.invalid/test.png"><img class="scale_image" data-src="/second.jpg"></a></blockquote></div></div>"""
@@ -41,7 +43,9 @@ def test_lookup(monkeypatch, tmp_path, has_cover):
     data = details.lookup(cache, SITE, number, False, report=Mock())
     assert data.cover == (SITE + "/cover.jpg" if has_cover else None)
     assert client.post.call_args.kwargs["form"] == {"groupid": "17", "auth": "private"}
-    assert data.properties["Tags"] == "demo"
+    assert data.properties["Tags"] == ["demo"]
+    assert data.properties["Files"] == ["Video", "Text"]
+    assert data.properties["Collages"] == ["One, Two", "Three"]
     assert data.links == ["https://img.invalid/test.png"]
     assert data.properties["Seeders"] == "12"
     assert data.files == [["Sample", "1 GiB"]]
@@ -74,7 +78,7 @@ def window(qtbot, monkeypatch, tmp_path):
         17,
         "Demo",
         SITE + "/cover",
-        {"Size": "1 GiB", "Tags": "demo"},
+        {"Size": "1 GiB", "Tags": ["demo"]},
         [SITE + "/image.jpg"],
         "**Hello**",
         [["Demo", "1 GiB"]],
@@ -83,6 +87,42 @@ def window(qtbot, monkeypatch, tmp_path):
     for url in [data.cover, *data.links]:
         win.cache.store_thumbnail(url, b"P6\n1 1\n255\nabc")
     return win
+
+
+def test_property_groups(window, monkeypatch):
+    clipboard = Mock()
+    monkeypatch.setattr("empremote.torrents.QApplication.clipboard", lambda: clipboard)
+    tree = window.details.properties
+    data = details.Details(**window.cache.details(window.site(), 17))
+    title = "Collection, " + "long name " * 10
+    data.properties.update(Files=["Video"], Tags=["blue", "green"], Collages=[title])
+    tree.populate(data, show_title=True)
+    rows = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    assert [row.text(0) for row in rows] == [
+        "Title",
+        "Size",
+        "Tags",
+        "File types",
+        "Collages",
+        "Links",
+        "Files",
+    ]
+    for group in rows[2:]:
+        assert group.isExpanded()
+        assert group.text(1) == str(group.childCount())
+    assert rows[2].child(1).text(0) == "Tag 2"
+    assert rows[2].child(1).text(1) == "green"
+    assert rows[4].child(0).toolTip(1) == title
+    assert rows[5].child(0).text(1) == data.links[0]
+    assert rows[6].child(0).text(1) == "Demo  (1 GiB)"
+    tree.setCurrentItem(rows[4].child(0))
+    tree.copy_value()
+    clipboard.setText.assert_called_once_with(title)
+    tree.populate(
+        details.Details(18, "Next", None, {"Tags": []}, [], "", []), show_title=True
+    )
+    assert tree.topLevelItemCount() == 1
+    assert tree.topLevelItem(0).text(1) == "Next"
 
 
 def test_open_without_cover(window, qtbot):
@@ -153,7 +193,7 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
     def get_torrent(number, host, *, report, open_session):
         indexed.append(number)
         report("Reading properties", 2, 4)
-        return details.Details(number, str(number), "", {"Tags": ""}, [], "", [])
+        return details.Details(number, str(number), "", {"Tags": []}, [], "", [])
 
     monkeypatch.setattr(tracker, "session", nullcontext)
     monkeypatch.setattr(tracker, "read_page", read_page)
@@ -254,7 +294,7 @@ def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
     rows = [
         tracker.Torrent(str(i), "", "", "", "", SITE + "/cover", i) for i in (18, 19)
     ]
-    fetch = Mock(return_value=details.Details(18, "Demo", "", {"Tags": ""}, [], "", []))
+    fetch = Mock(return_value=details.Details(18, "Demo", "", {"Tags": []}, [], "", []))
     monkeypatch.setattr(details, "get_torrent", fetch)
     page.render(tracker.Listing(window.site(), rows, {}, {}))
     window.tabs.setCurrentWidget(page)
@@ -309,7 +349,7 @@ def cache_tags(window, number, tags):
 
 def test_grid_title_filter(window):
     page = window.pages[0]
-    cache_tags(window, 18, "blue")
+    cache_tags(window, 18, ["blue"])
     listing = grid_listing(window, [17, 18])
     listing.rows[0] = tracker.Torrent("Demo Film", "", "", "", "", "", 17)
     page.render(listing)
@@ -332,8 +372,8 @@ def test_grid_title_filter(window):
 
 
 def test_shared_grid_tags(window, qtbot):
-    cache_tags(window, 18, "blue, demo, blue")
-    cache_tags(window, 19, "blue")
+    cache_tags(window, 18, ["blue", "demo", "blue"])
+    cache_tags(window, 19, ["blue"])
     page, _, search = window.pages
     page.render(grid_listing(window, [17, 18, 18, 19]))
     window.tabs.setCurrentWidget(page)
@@ -374,7 +414,7 @@ def test_shared_grid_tags(window, qtbot):
     qtbot.keyClick(tags.list, Qt.Key_Space, Qt.ControlModifier)
     assert visible() == [17, 18, 19]
     click("blue", Qt.ControlModifier)
-    cache_tags(window, 20, "green, demo")
+    cache_tags(window, 20, ["green", "demo"])
     page.add_rows(grid_listing(window, [19, 20]).rows, prepend=True)
     assert len(page.tags.indexed) == 4
     assert visible() == [17, 20]
@@ -429,7 +469,7 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
         started.set()
         release.wait(timeout=3)
         return details.Details(
-            number, "Old", SITE + "/cover", {"Tags": "old"}, [], "", []
+            number, "Old", SITE + "/cover", {"Tags": ["old"]}, [], "", []
         )
 
     monkeypatch.setattr(details, "get_torrent", fetch)
@@ -521,7 +561,7 @@ def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):
     pixmap.fill(Qt.red)
     pixmap.save(buffer, "PNG")
     window.cache.store_thumbnail(SITE + "/cover", bytes(buffer.data()))
-    cache_tags(window, 18, "saved")
+    cache_tags(window, 18, ["saved"])
     download = Mock()
     monkeypatch.setattr(grid, "image", download)
     search = window.pages[2]
@@ -602,7 +642,7 @@ def test_fetch_images_resolves_missing_cover_urls(window, qtbot, monkeypatch):
 
     def get_torrent(number, site, *, report, open_session):
         cover = SITE + "/cover" if number == 19 else None
-        return details.Details(number, str(number), cover, {"Tags": ""}, [], "", [])
+        return details.Details(number, str(number), cover, {"Tags": []}, [], "", [])
 
     monkeypatch.setattr(details, "get_torrent", get_torrent)
     page.fetch_button.click()

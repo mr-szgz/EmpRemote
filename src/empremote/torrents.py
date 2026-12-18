@@ -1,8 +1,9 @@
 from functools import partial
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QDockWidget,
     QHBoxLayout,
     QHeaderView,
@@ -85,6 +86,7 @@ class TorrentTab(QWidget):
         content.addWidget(self.gallery)
         self.files = QTreeWidget(rootIsDecorated=False, alternatingRowColors=True)
         self.files.setHeaderLabels(["File", "Size"])
+        self.files.setTextElideMode(Qt.ElideMiddle)
         self.files.header().setStretchLastSection(False)
         self.files.header().setSectionResizeMode(0, QHeaderView.Stretch)
         content.addWidget(self.files)
@@ -114,8 +116,57 @@ class TorrentTab(QWidget):
         self.body.setMarkdown(data.description)
         self.body.setVisible(bool(data.description))
         self.files.clear()
-        self.files.addTopLevelItems([QTreeWidgetItem(row) for row in data.files])
+        for name, size in data.files:
+            item = QTreeWidgetItem(self.files, [name, size])
+            item.setToolTip(0, name)
         self.files.setVisible(bool(data.files))
+
+
+class PropertyList(QTreeWidget):
+    def __init__(self):
+        super().__init__(alternatingRowColors=True, uniformRowHeights=True)
+        self.setHeaderLabels(["Property", "Value"])
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.setIndentation(14)
+        self.setTextElideMode(Qt.ElideMiddle)
+        self.setVerticalScrollMode(QTreeWidget.ScrollPerPixel)
+        copy = QShortcut(QKeySequence.Copy, self)
+        copy.setContext(Qt.WidgetShortcut)
+        copy.activated.connect(self.copy_value)
+
+    def copy_value(self):
+        for item in self.selectedItems():
+            QApplication.clipboard().setText(item.text(1))
+
+    def add_value(self, label, value):
+        item = QTreeWidgetItem(self, [label, value])
+        item.setToolTip(1, value)
+        return item
+
+    def add_group(self, label, singular, values):
+        if not values:
+            return
+        group = self.add_value(label, str(len(values)))
+        for index, value in enumerate(values, 1):
+            item = QTreeWidgetItem(group, [f"{singular} {index}", value])
+            item.setToolTip(1, value)
+        group.setExpanded(True)
+
+    def populate(self, data, *, show_title):
+        self.clear()
+        if show_title:
+            self.add_value("Title", data.title)
+        for label, value in data.properties.items():
+            if label == "Files":
+                self.add_group("File types", "Type", value)
+            elif isinstance(value, list):
+                self.add_group(label, label.removesuffix("s"), value)
+            elif value:
+                self.add_value(label, value)
+        self.add_group("Links", "Link", data.links)
+        self.add_group(
+            "Files", "File", [f"{name}  ({size})" for name, size in data.files]
+        )
 
 
 class DetailDock(QDockWidget):
@@ -139,11 +190,7 @@ class DetailDock(QDockWidget):
         self.cover = QLabel(alignment=Qt.AlignCenter)
         self.cover.setMaximumHeight(270)
         self.content.addWidget(self.cover)
-        self.properties = QTreeWidget(
-            rootIsDecorated=False, alternatingRowColors=True, wordWrap=True
-        )
-        self.properties.setHeaderLabels(["Property", "Value"])
-        self.properties.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.properties = PropertyList()
         self.content.addWidget(self.properties)
         self.content.setSizes([240, 380])
         self.content.hide()
@@ -181,16 +228,13 @@ class DetailDock(QDockWidget):
             return
         self.data = data
         current = self.window.tabs.currentWidget()
-        if isinstance(current, TorrentTab):
+        in_tab = isinstance(current, TorrentTab)
+        if in_tab:
             current.render(data)
             self.window.tabs.setTabToolTip(
                 self.window.tabs.indexOf(current), data.title
             )
-        else:
-            QTreeWidgetItem(self.properties, ["Title", data.title])
-        for label, value in data.properties.items():
-            if value:
-                QTreeWidgetItem(self.properties, [label, value])
+        self.properties.populate(data, show_title=not in_tab)
         self.cover.setVisible(bool(data.cover))
         self.content.show()
         self.load_cover()

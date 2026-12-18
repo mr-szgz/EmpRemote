@@ -26,7 +26,7 @@ class Details:
     number: int
     title: str
     cover: str | None
-    properties: dict
+    properties: dict[str, str | list[str]]
     links: list
     description: str
     files: list
@@ -69,13 +69,9 @@ def parse_details(page, url, number, tags):
         .get_text(" ", strip=True)
         .removesuffix(uploaded.get_text(strip=True))
         .strip(),
-        "Files": ", ".join(
-            span["title"] for span in page.select("td.filetypes span[title]")
-        ),
-        "Tags": ", ".join(tag["name"] for tag in tags),
-        "Collages": ", ".join(
-            a.get_text(strip=True) for a in page.select("table#collages a")
-        ),
+        "Files": [span["title"] for span in page.select("td.filetypes span[title]")],
+        "Tags": [tag["name"] for tag in tags],
+        "Collages": [a.get_text(strip=True) for a in page.select("table#collages a")],
     }
     for element in description.select("script,style,img"):
         element.decompose()

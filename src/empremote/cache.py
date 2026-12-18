@@ -65,6 +65,16 @@ class Cache:
             );
         """)
 
+        # Convert the original comma-separated properties to JSON arrays in place.
+        for field in ("Files", "Tags", "Collages"):
+            self.db.execute(f"""
+                UPDATE details SET payload = json_merge_patch(payload,
+                    json_object('properties', json_object('{field}',
+                        list_filter(string_split(json_extract_string(payload,
+                            '$.properties.{field}'), ', '), lambda s: s != ''))))
+                WHERE json_type(payload, '$.properties.{field}') = 'VARCHAR'
+            """)
+
     def thumbnail(self, url):
         with self.db.cursor() as db:
             row = db.execute(
@@ -122,7 +132,7 @@ class Cache:
         with self.db.cursor() as db:
             return db.execute(
                 """
-                SELECT id, json_extract_string(payload,'$.properties.Tags'),
+                SELECT id, json_extract(payload,'$.properties.Tags')::VARCHAR[],
                        json_extract_string(payload,'$.cover')
                 FROM details WHERE site=? AND id IN (SELECT unnest(?))
             """,

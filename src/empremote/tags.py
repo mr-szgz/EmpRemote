@@ -87,7 +87,7 @@ class Tags(QWidget):
         changed = set()
         for number, names in rows:
             self.indexed.add(number)
-            for name in names.split(", "):
+            for name in names:
                 if name:
                     self.index[name].add(number)
                     changed.add(name)

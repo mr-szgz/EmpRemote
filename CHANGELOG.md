@@ -12,12 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added Fetch Images to download and cache missing covers across the entire grid, including filtered and offscreen torrents.
 - Added separate thread settings for general tasks, image downloads, and torrent detail indexing.
 - Added overall and per-worker progress bars in Activity for image downloads and detail indexing.
+- Added full-value tooltips and Ctrl+C copying to Torrent Details.
 
 ### Changed
 
 - Updated Bookmarks to show new torrents as each page arrives.
 - Limited Refresh to updating the bookmark list.
 - Changed torrent grids to show cached covers without waiting for scrolling.
+- Grouped tags, collages, file types, links, and files in Torrent Details with item counts and collapsible lists.
 
 ## [0.6.0] - 2026-12-18
 
