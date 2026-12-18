@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -301,8 +302,18 @@ class TorrentGrid(Browser):
         self.view.itemSelectionChanged.connect(self.selection)
         self.tags = Tags()
         self.tags.changed.connect(self.filter_rows)
+        self.title_filter = QLineEdit(
+            placeholderText="Filter by torrent title…", clearButtonEnabled=True
+        )
+        self.title_query = ""
+        self.title_filter.textChanged.connect(self.filter_titles)
+        results = QWidget()
+        layout = QVBoxLayout(results)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.title_filter)
+        layout.addWidget(self.view, 1)
         splitter = QSplitter()
-        splitter.addWidget(self.view)
+        splitter.addWidget(results)
         splitter.addWidget(self.tags)
         splitter.setStretchFactor(0, 1)
         splitter.setSizes([800, 265])
@@ -326,6 +337,7 @@ class TorrentGrid(Browser):
         if self.index_job.isActive():
             self.index_job.cancel_sequence()
         self.view.clear_rows()
+        self.title_filter.clear()
         self.tags.reset()
         self.listing = None
 
@@ -344,15 +356,24 @@ class TorrentGrid(Browser):
         self.apply_details(cached)
         if index_missing:
             self.index_numbers.extend(n for n in added if n not in self.tags.indexed)
-        if self.tags.included or self.tags.excluded:
+        if self.title_query or self.tags.included or self.tags.excluded:
             for number in added:
                 self.filter_item(number)
         if self.isVisible():
             self.index_timer.start()
 
+    def filter_titles(self, text):
+        self.title_query = text.strip().casefold()
+        self.filter_rows()
+
     def filter_item(self, number):
         item = self.view.numbers[number]
         hidden = not self.tags.matches(number)
+        if self.title_query:
+            hidden = (
+                hidden
+                or self.title_query not in item.data(Qt.UserRole).title.casefold()
+            )
         if hidden and item.isSelected():
             item.setSelected(False)
         item.setHidden(hidden)

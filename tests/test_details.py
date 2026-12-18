@@ -234,6 +234,30 @@ def cache_tags(window, number, tags):
     window.cache.store_details(window.site(), number, asdict(data))
 
 
+def test_grid_title_filter(window):
+    page = window.pages[0]
+    cache_tags(window, 18, "blue")
+    listing = grid_listing(window, [17, 18])
+    listing.rows[0] = tracker.Torrent("Demo Film", "", "", "", "", "", 17)
+    page.render(listing)
+    page.view.selectAll()
+    page.title_filter.setText("MO f")
+    assert page.selected() == listing.rows[:1]
+    assert page.view.numbers[18].isHidden()
+    page.add_rows(grid_listing(window, [19]).rows, prepend=True)
+    assert page.view.numbers[19].isHidden()
+    page.tags.toggle("blue", False)
+    assert all(item.isHidden() for item in page.view.numbers.values())
+    assert not page.download.isEnabled()
+    page.title_filter.clear()
+    assert not page.view.numbers[18].isHidden()
+    assert page.view.numbers[17].isHidden()
+    page.title_filter.setText("demo")
+    page.render(listing)
+    assert not page.title_filter.text()
+    assert not page.view.numbers[18].isHidden()
+
+
 def test_shared_grid_tags(window, qtbot):
     cache_tags(window, 18, "blue, demo, blue")
     cache_tags(window, 19, "blue")
