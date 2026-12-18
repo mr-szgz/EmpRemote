@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added a bookmark count to the Bookmarks toolbar.
-- Added right-click actions to add or remove selected torrents from Favourites in bookmarks, search results, and collages.
 - Added a Masonry layout alongside the default Grid layout for bookmarks, search results, and collages.
 - Added right-click actions to add or remove one or more torrents from Favourites, skipping torrents already in the requested state.
 
@@ -22,7 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept the Activity progress bar visible after tasks finish.
 - Moved Download below each torrent grid and placed Refresh beside it in Bookmarks.
 - Improved cover scaling in Grid and Masonry layouts.
-- Moved Download and Refresh below the torrent grid.
 
 ### Removed
 
@@ -31,7 +29,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed redundant tag instructions, the single Tags tab, and the repeated Settings heading.
 - Removed the old bookmark page loader and unused cache writes for search results and collage listings.
 - Removed captions and title tooltips from torrent covers.
-- Removed the Remove selected button from Bookmarks.
 
 ### Fixed
 
