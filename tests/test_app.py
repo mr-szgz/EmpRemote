@@ -122,7 +122,7 @@ def test_status():
     assert result == ("Online", "Now", ["Notice"], [("Host", "Offline", "")])
 
 
-def test_search_and_collages():
+def test_search():
     from bs4 import BeautifulSoup
 
     assert (
@@ -136,16 +136,36 @@ def test_search_and_collages():
     soup = BeautifulSoup(
         """
     <div id="content">
-    <table><tr><td><strong><a href="/collage/3">Collection</a></strong></td></tr></table>
     <table class="torrent_table" id="torrent_table"><tr class="torrent">
     <td><a title="Download Torrent" href="/download"></a><a href="/torrents.php?id=32">Result</a></td>
     <td class="nobr">Today</td><td class="nobr">2 GiB</td><td>4</td><td>27</td><td>3</td><td>Owner</td>
     </tr></table></div>""",
         "html.parser",
     )
-    assert tracker.collages(soup) == [("Collection", tracker.search_results(soup))]
     assert tracker.search_results(soup) == [
         tracker.Torrent("Result", "2 GiB", "27", "3", "/download", "", 32)
+    ]
+
+
+def test_collages():
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(
+        """
+    <div id="content">
+    <table><tr><td><strong><a href="/collage/3">Collection</a></strong></td></tr></table>
+    <table class="torrent_table"><tr class="torrent">
+    <td></td><td class="center"></td>
+    <td><a title="Download" href="/download">DL</a><a href="/torrents.php?id=32">Result</a></td>
+    <td class="nobr">2 GiB</td><td>100</td><td>27</td><td>3</td>
+    </tr></table></div>""",
+        "html.parser",
+    )
+    assert tracker.collages(soup) == [
+        (
+            "Collection",
+            [tracker.Torrent("Result", "2 GiB", "27", "3", "/download", "", 32)],
+        )
     ]
 
 

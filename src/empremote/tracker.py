@@ -82,12 +82,8 @@ def bookmarks(page):
 
 
 def search_results(page):
-    return table_torrents(page.select("#torrent_table tr.torrent"))
-
-
-def table_torrents(elements):
     rows = []
-    for row in elements:
+    for row in page.select("#torrent_table tr.torrent"):
         title = row.select_one('a[href^="/torrents.php?id="]')
         cells = row.select("td")
         rows.append(
@@ -106,6 +102,20 @@ def table_torrents(elements):
     return rows
 
 
+def collage_torrent(row):
+    title = row.select_one('a[href^="/torrents.php?id="]')
+    cells = row.select("td")
+    return Torrent(
+        title.get_text(strip=True),
+        row.select_one("td.nobr").get_text(strip=True),
+        cells[-2].get_text(strip=True),
+        cells[-1].get_text(strip=True),
+        row.select_one('a[title="Download"]')["href"],
+        "",
+        int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
+    )
+
+
 def collages(page):
     rows = []
     for a in page.select('#content strong > a[href^="/collage/"]'):
@@ -115,7 +125,7 @@ def collages(page):
         rows.append(
             (
                 a.get_text(strip=True),
-                table_torrents(group.select("tr.torrent")),
+                [collage_torrent(row) for row in group.select("tr.torrent")],
             )
         )
     return rows
