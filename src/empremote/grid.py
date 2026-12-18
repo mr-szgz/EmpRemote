@@ -15,13 +15,12 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStyle,
     QStyledItemDelegate,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from . import tracker
-from .details import index_details
+from .details import index_detail
 from .images import image
 from .jobs import Job
 from .tags import Tags
@@ -50,7 +49,8 @@ class CoverDelegate(QStyledItemDelegate):
         rect = option.rect
         selected = option.state & QStyle.State_Selected
         painter.fillRect(
-            rect, option.palette.highlight() if selected else option.palette.alternateBase()
+            rect,
+            option.palette.highlight() if selected else option.palette.alternateBase(),
         )
         icon = index.data(Qt.DecorationRole)
         if icon:
@@ -108,7 +108,8 @@ class Grid(QListWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.timer.start()
+        if not self.timer.isActive():
+            self.timer.start()
 
     def clear_rows(self):
         self.clear()
@@ -234,6 +235,8 @@ class Browser(QWidget):
         self.jump_button.setEnabled(False)
 
     def update_navigation(self, listing):
+        params = dict(parse_qsl(urlsplit(listing.url).query))
+        self.current = int(params["page"]) if "page" in params else 1
         self.number.setEnabled(True)
         self.jump_button.setEnabled(True)
         if "Last >>" in listing.pages:
@@ -257,23 +260,17 @@ class Browser(QWidget):
         params["page"] = number
         self.request(url._replace(query=urlencode(params)).geturl())
 
-    def request(self, url, append=False):
+    def request(self, url):
         self.window.job.start(
             self.kind,
-            partial(tracker.fetch, url, self.kind, cache=self.window.cache),
-            partial(self.render, append=append),
+            partial(tracker.fetch, url, self.kind),
+            self.render,
         )
 
-    def render(self, listing, append=False):
-        if not append:
-            self.reset()
+    def render(self, listing):
+        self.reset()
         self.listing = listing
-        params = dict(parse_qsl(urlsplit(listing.url).query))
-        self.current = int(params["page"]) if "page" in params else 1
         self.show_rows(listing)
-        self.window.activity.write(
-            f"[{self.kind}] Rendered {len(listing.rows)} rows on page {self.current}"
-        )
         if not listing.rows:
             self.window.statusBar().showMessage("No results", 4000)
 
@@ -294,11 +291,9 @@ class TorrentGrid(Browser):
         self.view.itemSelectionChanged.connect(self.selection)
         self.tags = Tags()
         self.tags.changed.connect(self.filter_rows)
-        self.filters = QTabWidget()
-        self.filters.addTab(self.tags, "Tags")
         splitter = QSplitter()
         splitter.addWidget(self.view)
-        splitter.addWidget(self.filters)
+        splitter.addWidget(self.tags)
         splitter.setStretchFactor(0, 1)
         splitter.setSizes([800, 265])
         self.body.addWidget(splitter, 1)
@@ -317,7 +312,6 @@ class TorrentGrid(Browser):
             self.index_job.cancel_sequence()
         self.view.clear_rows()
         self.tags.reset()
-        self.filters.setTabText(0, "Tags")
         self.listing = None
 
     def showEvent(self, event):
@@ -352,8 +346,6 @@ class TorrentGrid(Browser):
         for number in self.view.numbers:
             self.filter_item(number)
         self.view.timer.start()
-        count = len(self.tags.included) + len(self.tags.excluded)
-        self.filters.setTabText(0, f"Tags ({count})" if count else "Tags")
 
     def open_item(self, item):
         self.window.open_torrent(self.item_id(item))
@@ -403,10 +395,10 @@ class TorrentGrid(Browser):
 
     def next_detail(self):
         return partial(
-            index_details,
+            index_detail,
             self.window.cache,
             self.index_site,
-            self.index_numbers[self.index_position : self.index_position + 64],
+            self.index_numbers[self.index_position],
             self.index_position,
             len(self.index_numbers),
         )
@@ -419,15 +411,12 @@ class TorrentGrid(Browser):
                 self.view.pending[number] = cover
 
     def advance_index(self, result):
-        batch, cached = result
-        self.apply_details(
-            [(data.number, data.properties["Tags"], data.cover) for data in batch]
-        )
-        for data in batch:
-            self.filter_item(data.number)
+        data, cached = result
+        self.apply_details([(data.number, data.properties["Tags"], data.cover)])
+        self.filter_item(data.number)
         if not self.view.timer.isActive():
             self.view.timer.start()
-        self.index_position += len(batch)
+        self.index_position += 1
         if self.index_position < len(self.index_numbers):
             return self.next_detail(), 1 if cached else 1000
 

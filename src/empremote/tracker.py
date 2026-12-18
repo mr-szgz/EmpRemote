@@ -135,19 +135,12 @@ def read_page(client, url, kind, report):
     return Listing(response.url, rows, links(page), forms, account), number
 
 
-def load(client, url, kind, report, cache):
-    listing, number = read_page(client, url, kind, report)
-    rows = listing.rows
-    report(f"Caching {len(rows)} rows in DuckDB", 4, 5)
-    cache.store_page(listing.account, kind, number, rows)
-    report(f"Cached {len(rows)} rows", 5, 5)
-    return listing
-
-
-def fetch(url, kind, *, report, cache):
+def fetch(url, kind, *, report):
     report("Opening Chrome profile")
     with session() as client:
-        return load(client, url, kind, report, cache)
+        listing, _ = read_page(client, url, kind, report)
+    report(f"Loaded {len(listing.rows):,} rows", 5, 5)
+    return listing
 
 
 def cached_bookmarks(site, cache):
@@ -195,14 +188,7 @@ def scan_pages(client, site, cache, report, *, rebuild=False):
         listing, current = read_page(client, url, "Bookmarks", progress)
 
     report(f"Saving {len(new):,} new bookmarks", current, current, step=(4, 5))
-    cache.store_page(
-        account,
-        "Bookmarks",
-        1,
-        list(new.values()),
-        invalidate=rebuild,
-        prepend=not rebuild,
-    )
+    cache.store_bookmarks(account, list(new.values()), rebuild=rebuild)
     result = cached_bookmarks(site, cache)
     report(
         f"Loaded {len(result.rows):,} unique bookmarks", current, current, step=(5, 5)

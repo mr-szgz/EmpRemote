@@ -48,15 +48,13 @@ class Tags(QWidget):
         self.indexed = set()
         self.items = {}
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
         layout.addLayout(header)
         self.summary = QLabel("0")
         header.addWidget(self.summary)
         self.search = QLineEdit(placeholderText="Find a tag…", clearButtonEnabled=True)
         header.addWidget(self.search, 1)
-        layout.addWidget(
-            QLabel("Click to include · Ctrl-click to exclude", wordWrap=True)
-        )
         self.list = TagList()
         self.list.setSelectionMode(QListWidget.NoSelection)
         self.list.setUniformItemSizes(True)

@@ -30,7 +30,9 @@ def listing(client, cache):
     url = SITE + tracker.BOOKMARKS
     client.get.return_value.url = url
     client.get.return_value.body.return_value = HTML
-    return tracker.load(client, url, "Bookmarks", Mock(), cache)
+    page, _ = tracker.read_page(client, url, "Bookmarks", Mock())
+    cache.store_bookmarks(page.account, page.rows)
+    return page
 
 
 def test_previously_grabbed_bookmark():
@@ -40,7 +42,7 @@ def test_previously_grabbed_bookmark():
     client.get.return_value.body.return_value = HTML.replace(
         b"Download Torrent", b"Previously Grabbed Torrent File"
     ).replace(b"?page=2", b"?page=3")
-    page = tracker.load(client, url, "Bookmarks", Mock(), Mock())
+    page, _ = tracker.read_page(client, url, "Bookmarks", Mock())
     assert page.rows[0].download == "/torrents.php?action=download&id=123"
     assert page.pages["Next >"] == "/bookmarks.php?page=3"
 
@@ -67,19 +69,21 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     page = window.pages[0]
     page.render(data)
     window.tabs.setCurrentIndex(1)
+    from PySide6.QtWidgets import QLabel, QPushButton, QTabWidget
+
+    assert not {"Load more", "Load All"} & {
+        b.text() for b in page.findChildren(QPushButton)
+    }
+    assert not page.findChildren(QTabWidget)
+    assert page.tags.findChildren(QLabel) == [page.tags.summary]
     assert page.count_label.text() == "2 bookmarks"
     assert not page.remove.isEnabled()
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
     assert page.remove.isEnabled()
     assert page.cleanup.isEnabled()
-    last = tracker.Listing(
-        SITE + "/bookmarks.php?page=2",
-        [data.rows[1], tracker.Torrent("Last", "2 GiB", "1", "0", "/get", "", 125)],
-        {},
-        data.cleanup,
-    )
-    page.render(last, append=True)
+    newest = tracker.Torrent("Newest", "2 GiB", "1", "0", "/get", "", 125)
+    page.scanned(replace(data, rows=[newest, *data.rows]))
     assert page.count_label.text() == "3 bookmarks"
     assert [x.number for x in page.selected()] == [123, 124]
     window.host.setCurrentText("https://other.invalid")
@@ -190,25 +194,26 @@ def test_bookmark_activity(qtbot, monkeypatch, tmp_path):
     assert dock.isVisible()
     gate = Event()
     client = Mock()
-    url = SITE + "/bookmarks.php?page=3&auth=secret"
+    window.host.setCurrentText(SITE)
+    url = SITE + "/bookmarks.php?auth=secret"
 
     def request(*args, **kwargs):
         gate.wait(timeout=3)
-        return Mock(url=url, status=200, body=lambda: HTML)
+        return Mock(url=url, status=200, body=lambda: HTML.replace(b"Next &gt;", b""))
 
     client.get.side_effect = request
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
-    window.pages[0].request(url)
+    window.pages[0].refresh()
     qtbot.waitUntil(
-        lambda: "GET test.invalid/bookmarks.php page 3" in dock.log.toPlainText()
+        lambda: "GET test.invalid/bookmarks.php page 1" in dock.log.toPlainText()
     )
     assert dock.progress.isVisible()
-    assert (dock.progress.value(), dock.progress.maximum()) == (1, 5)
-    assert "Bookmarks" in window.statusBar().currentMessage()
+    assert (dock.bars[1].value(), dock.bars[1].maximum()) == (1, 5)
+    assert "Scan bookmarks" in window.statusBar().currentMessage()
     gate.set()
     qtbot.waitUntil(lambda: window.pages[0].view.count() == 1)
     log = dock.log.toPlainText()
-    assert "HTTP 200" in log and "Rendered 1 rows on page 3" in log
+    assert "HTTP 200" in log and "Loaded 1 unique bookmarks" in log
     assert "secret" not in log and "fixture" not in log
     assert "Completed in" in log
     dock.close()
@@ -278,37 +283,12 @@ def test_overlapping_activity(qtbot):
 def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
     cache = app.Cache(app.cache_path())
     data = listing(Mock(), cache)
-    cache.store_page(
-        "test.invalid/1",
-        "Collages",
-        1,
-        [
-            (
-                "Collection",
-                [
-                    tracker.Torrent(title, "", "", "", "", "", number)
-                    for title, number in [("First", 31), ("Second", 32)]
-                ],
-            )
-        ],
-    )
-    cache.store_page(
-        "test.invalid/1",
-        "Bookmarks",
-        2,
-        [data.rows[0], tracker.Torrent("Next", "1 GiB", "2", "1", "", "", 124)],
-    )
+    cache.store_bookmarks("test.invalid/1", [replace(data.rows[0], number=124)])
     cache.store_thumbnail(data.rows[0].cover, b"thumbnail")
     cache.store_torrent(SITE + data.rows[0].download, b"torrent")
     cache.db.close()
     restored = app.Cache(app.cache_path())
-    assert restored.db.execute("SELECT id FROM bookmarks ORDER BY page").fetchall() == [
-        (123,),
-        (124,),
-    ]
-    assert restored.db.execute("SELECT title,titles FROM collages").fetchall() == [
-        ("Collection", ["First", "Second"])
-    ]
+    assert [row.number for row in restored.bookmark_rows("test.invalid")] == [124, 123]
     assert image(restored, data.rows[0].cover, 123, 0, 1, report=Mock()) == (
         b"thumbnail",
         True,
@@ -501,12 +481,12 @@ def test_incremental_bookmark_scan(tmp_path, monkeypatch):
     cache = app.Cache(app.cache_path())
     client = Mock()
     data = listing(client, cache)
-    cache.store_page(
-        "test.invalid/1", "Bookmarks", 2, [replace(data.rows[0], number=124)]
+    cache.store_bookmarks(
+        "test.invalid/1",
+        [data.rows[0], replace(data.rows[0], number=124)],
+        rebuild=True,
     )
-    cache.store_page(
-        "other.invalid/1", "Bookmarks", 1, [replace(data.rows[0], number=125)]
-    )
+    cache.store_bookmarks("other.invalid/1", [replace(data.rows[0], number=125)])
     client.get.reset_mock()
     client.get.side_effect = [
         Mock(url=SITE + tracker.BOOKMARKS, body=lambda: HTML.replace(b"123", b"125")),

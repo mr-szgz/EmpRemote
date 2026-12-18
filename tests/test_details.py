@@ -279,7 +279,7 @@ def test_shared_grid_tags(window, qtbot):
     assert visible() == [17, 18, 19]
     click("blue", Qt.ControlModifier)
     cache_tags(window, 20, "green, demo")
-    page.render(grid_listing(window, [19, 20]), append=True)
+    page.add_rows(grid_listing(window, [19, 20]).rows, prepend=True)
     assert len(page.tags.indexed) == 4
     assert visible() == [17, 20]
     tags.clear.click()
@@ -365,6 +365,7 @@ def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):
     monkeypatch.setattr(grid, "image", download)
     search = window.pages[2]
     window.tabs.setCurrentWidget(search)
+    search.view.setFixedSize(520, 350)
     search.render(grid_listing(window, [17, 18]))
     qtbot.waitUntil(lambda: not search.view.pending)
     assert all(not search.view.item(i).icon().isNull() for i in range(2))

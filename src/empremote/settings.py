@@ -27,16 +27,10 @@ class Settings(QWidget):
         self.host = window
         self.cache = window.cache
         layout = QVBoxLayout(self)
-        title = QLabel("Application Settings")
-        font = title.font()
-        font.setBold(True)
-        font.setPointSizeF(font.pointSizeF() * 1.3)
-        title.setFont(font)
-        layout.addWidget(title)
         workers = QFormLayout()
         self.threads = QSpinBox(minimum=1, maximum=32)
         self.threads.setMaximumWidth(145)
-        workers.addRow("Worker threads (applies when jobs are idle)", self.threads)
+        workers.addRow("Worker threads", self.threads)
         layout.addLayout(workers)
         self.threads.valueChanged.connect(self.changed)
         group = QGroupBox("Caches")

@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Removed the Load more and Load All buttons from Bookmarks.
+- Removed redundant tag instructions, the single Tags tab, and the repeated Settings heading.
+- Removed the old bookmark page loader and unused cache writes for search results and collage listings.
 
 ### Fixed
 

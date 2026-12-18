@@ -146,71 +146,52 @@ class Cache:
                 [account, [item.number for item in items]],
             )
 
-    def store_page(self, account, kind, page, rows, *, invalidate=False, prepend=False):
+    def store_bookmarks(self, account, rows, *, rebuild=False):
         with self.write_lock, self.db.cursor() as db:
             db.begin()
-            if kind == "Collages":
+            if rows:
                 db.execute(
-                    "DELETE FROM collages WHERE account=? AND page=?", [account, page]
+                    """
+                    INSERT OR REPLACE INTO torrents
+                    SELECT ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
+                """,
+                    [
+                        account,
+                        [r.number for r in rows],
+                        [r.title for r in rows],
+                        [r.size for r in rows],
+                        [r.seeds for r in rows],
+                        [r.peers for r in rows],
+                    ],
                 )
-                if rows:
-                    db.executemany(
-                        "INSERT INTO collages VALUES (?,?,?,?,?)",
-                        [
-                            (
-                                account,
-                                page,
-                                index,
-                                name,
-                                [torrent.title for torrent in torrents],
-                            )
-                            for index, (name, torrents) in enumerate(rows)
-                        ],
-                    )
-            else:
-                if rows:
-                    db.execute(
-                        """
-                        INSERT OR REPLACE INTO torrents
-                        SELECT ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
-                    """,
-                        [
-                            account,
-                            [r.number for r in rows],
-                            [r.title for r in rows],
-                            [r.size for r in rows],
-                            [r.seeds for r in rows],
-                            [r.peers for r in rows],
-                        ],
-                    )
-                if kind == "Bookmarks":
-                    db.execute(
-                        "INSERT OR REPLACE INTO bookmark_accounts VALUES (?,?)",
-                        [account.split("/")[0], account],
-                    )
-                    if invalidate:
-                        db.execute("DELETE FROM bookmarks WHERE account=?", [account])
-                    elif prepend and rows:
-                        # Page is an ordering key. Prepending never rewrites the saved tail.
-                        page = db.execute(
-                            "SELECT coalesce(min(page),2)-1 FROM bookmarks WHERE account=?",
-                            [account],
-                        ).fetchone()[0]
-                    if rows:
-                        db.execute(
-                            """
-                            INSERT OR REPLACE INTO bookmarks
-                            SELECT ?, ?, unnest(?), unnest(?), unnest(?), unnest(?)
-                        """,
-                            [
-                                account,
-                                page,
-                                list(range(len(rows))),
-                                [r.number for r in rows],
-                                [r.cover for r in rows],
-                                [r.download for r in rows],
-                            ],
-                        )
+            db.execute(
+                "INSERT OR REPLACE INTO bookmark_accounts VALUES (?,?)",
+                [account.split("/")[0], account],
+            )
+            if rebuild:
+                page = 1
+                db.execute("DELETE FROM bookmarks WHERE account=?", [account])
+            elif rows:
+                # Page is an ordering key. Prepending never rewrites the saved tail.
+                page = db.execute(
+                    "SELECT coalesce(min(page),2)-1 FROM bookmarks WHERE account=?",
+                    [account],
+                ).fetchone()[0]
+            if rows:
+                db.execute(
+                    """
+                    INSERT OR REPLACE INTO bookmarks
+                    SELECT ?, ?, unnest(?), unnest(?), unnest(?), unnest(?)
+                """,
+                    [
+                        account,
+                        page,
+                        list(range(len(rows))),
+                        [r.number for r in rows],
+                        [r.cover for r in rows],
+                        [r.download for r in rows],
+                    ],
+                )
             db.commit()
 
     def details(self, site, number):
