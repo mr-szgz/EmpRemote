@@ -1,0 +1,4 @@
+interface:
+  display_name: "Release This"
+  short_description: "Build and publish an EmpRemote GitHub release"
+  default_prompt: "Use $release-this to release the current EmpRemote changes on GitHub."
