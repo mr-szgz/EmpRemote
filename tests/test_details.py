@@ -267,7 +267,6 @@ def test_shared_grid_tags(window, qtbot):
     assert visible() == [18]
     click("demo", Qt.ControlModifier)
     assert visible() == [19]
-    assert not page.remove.isEnabled()
     assert not page.download.isEnabled()
     tags.invert.click()
     assert visible() == [17]
@@ -346,6 +345,71 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: len(search.tags.indexed) == 1)
     assert search.tags.index == {"demo": {17}}
     assert list(search.view.numbers) == [17]
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_favourites_menu(window, qtbot, monkeypatch, mode):
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    page.layout_mode.setCurrentText(mode)
+    page.view.populate(grid_listing(window, [17, 18, 19]).rows)
+    start = Mock()
+    monkeypatch.setattr(window.job, "start", start)
+    view = page.view
+    view.item(0).setSelected(True)
+    view.item(1).setSelected(True)
+    for index, label, numbers in [
+        (0, "Add to Favourites", [17, 18]),
+        (2, "Remove from Favourites", [19]),
+    ]:
+        pos = view.visualItemRect(view.item(index)).center()
+        qtbot.mouseClick(view.viewport(), Qt.RightButton, pos=pos)
+        view.customContextMenuRequested.emit(pos)
+        assert page.favourites.isVisible()
+        action = next(a for a in page.favourites.actions() if a.text() == label)
+        action.trigger()
+        page.favourites.hide()
+        _, operation, receive = start.call_args.args
+        assert operation.func is tracker.change_favourites
+        assert [row.number for row in operation.args[1]] == numbers
+        assert operation.args[2] == ("add" if index == 0 else "remove")
+        assert receive == window.pages[0].scanned
+
+
+def test_cover_layouts(window, qtbot):
+    from PySide6.QtGui import QIcon, QPixmap
+
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    view = page.view
+    view.setFixedSize(500, 340)
+    view.populate(grid_listing(window, [17, 18, 19]).rows)
+    first, second, third = (view.item(i) for i in range(3))
+    for item, height in zip((first, second, third), (200, 50, 100)):
+        assert not item.text() and not item.toolTip()
+        pixmap = QPixmap(100, height)
+        pixmap.fill(Qt.red)
+        item.setIcon(QIcon(pixmap))
+    second.setSelected(True)
+    rect = view.visualItemRect
+    assert page.layout_mode.currentText() == "Grid"
+    assert rect(first).size() == rect(second).size()
+    assert rect(third).left() == rect(first).left()
+
+    page.layout_mode.setCurrentText("Masonry")
+    qtbot.waitUntil(lambda: rect(first).height() == 2 * rect(first).width())
+    assert rect(third).left() == rect(second).left()
+    assert rect(second).bottom() < rect(third).top() < rect(first).bottom()
+    assert view.itemAt(rect(third).center()) is third
+    assert (
+        view.verticalScrollBar().maximum()
+        == rect(first).height() - view.viewport().height()
+    )
+    first.setHidden(True)
+    qtbot.waitUntil(lambda: rect(third).top() == 0)
+    page.layout_mode.setCurrentText("Grid")
+    assert rect(second).size() == rect(third).size()
+    assert view.selectedItems() == [second]
 
 
 def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):

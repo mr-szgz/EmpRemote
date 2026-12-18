@@ -125,9 +125,9 @@ class Bookmarks(TorrentGrid):
     def __init__(self, window):
         super().__init__(window)
         row = self.row
-        button(row, "Refresh", self.refresh)
-        self.remove = button(row, "Remove selected", self.remove_selected)
-        self.remove.setEnabled(False)
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.refresh)
+        self.footer.insertWidget(1, self.refresh_button)
         self.cleanup = QPushButton("Cleanup")
         row.addWidget(self.cleanup)
         self.menu = QMenu(self.cleanup)
@@ -136,6 +136,7 @@ class Bookmarks(TorrentGrid):
         self.count_label = QLabel()
         row.addWidget(self.count_label)
         self.pages_job = Job(self.toolbar, window.activity)
+        self.pages_job.finished.connect(lambda: self.refresh_button.setEnabled(True))
         self.pages_job.finished.connect(lambda: window.connection.setEnabled(True))
         self.reset()
 
@@ -168,6 +169,7 @@ class Bookmarks(TorrentGrid):
         self.update_count()
 
     def refresh(self):
+        self.refresh_button.setEnabled(False)
         self.window.connection.setEnabled(False)
         self.pages_job.start(
             "Scan bookmarks",
@@ -190,10 +192,6 @@ class Bookmarks(TorrentGrid):
             self.menu.addAction(label, partial(self.clean, label))
         self.menu.popup(self.cleanup.mapToGlobal(self.cleanup.rect().bottomLeft()))
 
-    def selection(self):
-        super().selection()
-        self.remove.setEnabled(bool(self.view.selectedItems()))
-
     def show_rows(self, listing):
         super().show_rows(listing)
         self.update_count()
@@ -204,23 +202,6 @@ class Bookmarks(TorrentGrid):
             f"{count:,} bookmark" if count == 1 else f"{count:,} bookmarks"
         )
         self.cleanup.setEnabled(bool(count))
-
-    def remove_selected(self):
-        items = self.selected()
-        if (
-            QMessageBox.question(
-                self,
-                APP,
-                f"Remove {len(items)} selected bookmarks?",
-                defaultButton=QMessageBox.No,
-            )
-            == QMessageBox.Yes
-        ):
-            self.window.job.start(
-                "Remove bookmarks",
-                partial(tracker.act, self.listing, items, cache=self.window.cache),
-                self.render,
-            )
 
     def clean(self, label):
         target = label.removeprefix("Remove ").lower()

@@ -77,10 +77,12 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     assert not page.findChildren(QTabWidget)
     assert page.tags.findChildren(QLabel) == [page.tags.summary]
     assert page.count_label.text() == "2 bookmarks"
-    assert not page.remove.isEnabled()
+    assert not hasattr(page, "remove")
+    assert page.footer.itemAt(0).widget() is page.download
+    assert page.footer.itemAt(1).widget() is page.refresh_button
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
-    assert page.remove.isEnabled()
+    assert page.download.isEnabled()
     assert page.cleanup.isEnabled()
     newest = tracker.Torrent("Newest", "2 GiB", "1", "0", "/get", "", 125)
     page.scanned(replace(data, rows=[newest, *data.rows]))
@@ -104,18 +106,63 @@ def test_actions(monkeypatch, tmp_path):
         "auth": "fixture",
         "userid": "1",
     }
-    tracker.batch(client, data, data.rows, None, Mock(), cache)
-    assert client.get.call_args.kwargs["params"] == {
-        "action": "remove",
-        "type": "torrent",
-        "auth": "fixture",
-        "id": 123,
-    }
     client.get.return_value.headers = {"content-disposition": "attachment"}
     client.get.return_value.body.return_value = b"sample"
     tracker.batch(client, data, data.rows, tmp_path, Mock(), cache)
     assert (tmp_path / "123.torrent").read_bytes() == b"sample"
     assert client.get.call_args.args[0] == SITE + "/torrents.php?action=download&id=123"
+
+
+@pytest.mark.parametrize(
+    "action, changed, remaining",
+    [
+        ("add", 124, [124, 123]),
+        ("remove", 123, []),
+    ],
+)
+def test_mixed_favourites(monkeypatch, action, changed, remaining):
+    cache = app.Cache(app.cache_path())
+    client = Mock()
+    data = listing(client, Mock())
+    items = [data.rows[0], replace(data.rows[0], number=124)]
+    if action == "remove":
+        cache.store_bookmarks(data.account, data.rows)
+    saved = {123}
+    changes = []
+
+    def get(url, **kwargs):
+        if url == SITE + tracker.BOOKMARKS:
+            start = HTML.index(b'<div class="torrent_grid__torrent">')
+            end = HTML.index(b'<a href="/bookmarks.php')
+            cards = b"".join(
+                HTML[start:end].replace(b"123", str(n).encode())
+                for n in sorted(saved, reverse=True)
+            )
+            return Mock(url=url, body=lambda: HTML[:start] + cards + b"</div>")
+        if url == SITE + "/bookmarks.php":
+            params = kwargs["params"]
+            changes.append(params)
+            if params["action"] == "add":
+                saved.add(params["id"])
+            else:
+                saved.remove(params["id"])
+            return Mock()
+        number = int(url.split("=")[1])
+        control = "unbookmark" if number in saved else "bookmark"
+        html = HTML.replace(b"123", str(number).encode()).replace(
+            b"unbookmark", control.encode()
+        )
+        return Mock(body=lambda: html)
+
+    client.get.side_effect = get
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    for _ in range(2):
+        result = tracker.change_favourites(SITE, items, action, cache, report=Mock())
+        assert [item.number for item in result.rows] == remaining
+    assert changes == [
+        {"action": action, "type": "torrent", "auth": "fixture", "id": changed}
+    ]
 
 
 def test_status():

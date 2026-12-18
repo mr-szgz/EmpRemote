@@ -3,13 +3,14 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -40,9 +41,8 @@ class CoverDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         icon = index.data(Qt.DecorationRole)
         if self.masonry and icon:
-            return icon.availableSizes()[0].scaled(
-                self.width, 1, Qt.KeepAspectRatioByExpanding
-            )
+            size = icon.availableSizes()[0]
+            return QSize(self.width, round(self.width * size.height() / size.width()))
         return QSize(self.width, self.width * 3 // 4)
 
     def paint(self, painter, option, index):
@@ -55,10 +55,13 @@ class CoverDelegate(QStyledItemDelegate):
         icon = index.data(Qt.DecorationRole)
         if icon:
             area = rect.adjusted(3, 3, -3, -3) if selected else rect
-            pixmap = icon.pixmap(area.size())
+            pixmap = icon.pixmap(icon.availableSizes()[0])
             size = pixmap.size().scaled(area.size(), Qt.KeepAspectRatio)
             target = QStyle.alignedRect(option.direction, Qt.AlignCenter, size, area)
+            painter.save()
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.drawPixmap(target, pixmap)
+            painter.restore()
 
 
 class Grid(QListWidget):
@@ -88,7 +91,7 @@ class Grid(QListWidget):
     def doItemsLayout(self):
         gap = 6
         width = self.viewport().width()
-        columns = max(1, (width + gap) // (208 + gap))
+        columns = max(1, round((width + gap) / (208 + gap)))
         self.covers.width = (width + gap) // columns - gap
         super().doItemsLayout()
         heights = [0] * columns
@@ -101,6 +104,7 @@ class Grid(QListWidget):
             self.setPositionForIndex(QPoint(x, heights[column]), index)
             heights[column] += self.rectForIndex(index).height() + gap
         self.resizeContents(width, max(0, max(heights) - gap))
+        self.updateGeometries()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -286,8 +290,14 @@ class TorrentGrid(Browser):
         self.layout_mode.addItems(["Grid", "Masonry"])
         self.layout_mode.currentTextChanged.connect(self.view.set_layout)
         self.row.addWidget(self.layout_mode)
-        self.download = button(self.row, "Download…", self.save)
-        self.download.setEnabled(False)
+        self.favourites = QMenu(self.view)
+        for label, action in (
+            ("Add to Favourites", "add"),
+            ("Remove from Favourites", "remove"),
+        ):
+            self.favourites.addAction(label, partial(self.change_favourites, action))
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self.show_favourites)
         self.view.itemSelectionChanged.connect(self.selection)
         self.tags = Tags()
         self.tags.changed.connect(self.filter_rows)
@@ -297,6 +307,11 @@ class TorrentGrid(Browser):
         splitter.setStretchFactor(0, 1)
         splitter.setSizes([800, 265])
         self.body.addWidget(splitter, 1)
+        self.footer = QHBoxLayout()
+        self.body.addLayout(self.footer)
+        self.download = button(self.footer, "Download…", self.save)
+        self.download.setEnabled(False)
+        self.footer.addStretch()
         self.index_job = Job(self, window.activity, background=True)
         self.index_timer = QTimer(self, singleShot=True, interval=250)
         self.index_timer.timeout.connect(self.start_index)
@@ -358,6 +373,29 @@ class TorrentGrid(Browser):
 
     def selected(self):
         return [item.data(Qt.UserRole) for item in self.view.selectedItems()]
+
+    def show_favourites(self, position):
+        item = self.view.itemAt(position)
+        if item is None:
+            return
+        if not item.isSelected():
+            self.view.clearSelection()
+            self.view.setCurrentItem(item)
+            item.setSelected(True)
+        self.favourites.popup(self.view.viewport().mapToGlobal(position))
+
+    def change_favourites(self, action):
+        self.window.job.start(
+            "Update favourites",
+            partial(
+                tracker.change_favourites,
+                self.window.site(),
+                self.selected(),
+                action,
+                self.window.cache,
+            ),
+            self.window.pages[0].scanned,
+        )
 
     def save(self):
         folder = QFileDialog.getExistingDirectory(self, "Download torrents")

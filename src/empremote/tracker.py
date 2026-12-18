@@ -112,6 +112,11 @@ def collages(page):
     return rows
 
 
+def page_account(page, url):
+    profile = page.select_one("#userinfo_username a")["href"]
+    return f"{urlsplit(url).hostname}/{parse_qs(urlsplit(profile).query)['id'][0]}"
+
+
 def read_page(client, url, kind, report):
     endpoint = urlsplit(url)
     query = parse_qs(endpoint.query)
@@ -130,8 +135,7 @@ def read_page(client, url, kind, report):
         rows = collages(page)
     else:
         rows = search_results(content)
-    profile = page.select_one("#userinfo_username a")["href"]
-    account = f"{urlsplit(response.url).hostname}/{parse_qs(urlsplit(profile).query)['id'][0]}"
+    account = page_account(page, response.url)
     return Listing(response.url, rows, links(page), forms, account), number
 
 
@@ -201,60 +205,83 @@ def bookmark_actions(site, *, report):
         return read_page(client, site + BOOKMARKS, "Bookmarks", report)[0]
 
 
-def batch(client, listing, items, folder, report, cache):
-    for index, item in enumerate(items):
-        if folder is not None:
-            if item.download is None:
+def change_favourites(site, items, action, cache, *, report):
+    with session() as client:
+        for index, item in enumerate(items):
+            report(f"Checking favourite {item.number}", index, len(items))
+            url = f"{site}/torrents.php?id={item.number}"
+            response = client.get(url, fail_on_status_code=True)
+            page = BeautifulSoup(response.body(), "html.parser")
+            control = next(
+                el
+                for el in page.select(
+                    '[data-action="bookmark"], [data-action="unbookmark"]'
+                )
+                if json.loads(el["data-action-parameters"])
+                == {"type": "torrent", "id": item.number}
+            )
+            saved = control["data-action"] == "unbookmark"
+            if saved != (action == "add"):
+                sleep(1)
                 report(
-                    f"Reading download link for torrent {item.number}",
+                    f"GET bookmarks.php {action} torrent {item.number}",
                     index,
                     len(items),
                 )
-                response = client.get(
-                    urljoin(listing.url, f"/torrents.php?id={item.number}"),
+                client.get(
+                    site + "/bookmarks.php",
+                    params={
+                        "action": action,
+                        "type": "torrent",
+                        "id": item.number,
+                        "auth": page.select_one('input[name="auth"]')["value"],
+                    },
+                    headers={"Referer": url, "X-Requested-With": "XMLHttpRequest"},
                     fail_on_status_code=True,
                 )
-                page = BeautifulSoup(response.body(), "html.parser")
-                item.download = page.select_one(
-                    'a[href^="/torrents.php?action=download&"]'
-                )["href"]
-            url = urljoin(listing.url, item.download)
-            data = cache.torrent(url)
-            if data is not None:
-                with (folder / f"{item.number}.torrent").open("xb") as file:
-                    file.write(data)
-                report(f"Saved cached torrent {item.number}", index + 1, len(items))
-                continue
-        if index:
+            if action == "remove":
+                cache.remove_bookmarks(page_account(page, url), [item])
+            report(f"Checked favourite {item.number}", index + 1, len(items))
             sleep(1)
-        if folder is None:
-            report(f"GET bookmarks.php remove torrent {item.number}", index, len(items))
-            params = {
-                "action": "remove",
-                "type": "torrent",
-                "id": item.number,
-                "auth": listing.cleanup["Remove Snatched"]["auth"],
-            }
-            response = client.get(
-                urljoin(listing.url, "/bookmarks.php"),
-                params=params,
-                headers={"Referer": listing.url, "X-Requested-With": "XMLHttpRequest"},
-                fail_on_status_code=True,
-            )
-        else:
+        return scan_pages(client, site, cache, report)
+
+
+def batch(client, listing, items, folder, report, cache):
+    for index, item in enumerate(items):
+        if item.download is None:
             report(
-                f"GET torrents.php download torrent {item.number}", index, len(items)
+                f"Reading download link for torrent {item.number}",
+                index,
+                len(items),
             )
             response = client.get(
-                url,
+                urljoin(listing.url, f"/torrents.php?id={item.number}"),
                 fail_on_status_code=True,
-                max_redirects=0,
             )
-            response.headers["content-disposition"]
-            data = response.body()
-            cache.store_torrent(url, data)
+            page = BeautifulSoup(response.body(), "html.parser")
+            item.download = page.select_one(
+                'a[href^="/torrents.php?action=download&"]'
+            )["href"]
+        url = urljoin(listing.url, item.download)
+        data = cache.torrent(url)
+        if data is not None:
             with (folder / f"{item.number}.torrent").open("xb") as file:
                 file.write(data)
+            report(f"Saved cached torrent {item.number}", index + 1, len(items))
+            continue
+        if index:
+            sleep(1)
+        report(f"GET torrents.php download torrent {item.number}", index, len(items))
+        response = client.get(
+            url,
+            fail_on_status_code=True,
+            max_redirects=0,
+        )
+        response.headers["content-disposition"]
+        data = response.body()
+        cache.store_torrent(url, data)
+        with (folder / f"{item.number}.torrent").open("xb") as file:
+            file.write(data)
         report(f"HTTP {response.status} torrent {item.number}", index + 1, len(items))
 
 
@@ -270,18 +297,11 @@ def act(listing, items, folder=None, cleanup=None, *, report, cache):
                 fail_on_status_code=True,
             )
             report(f"HTTP {response.status} cleanup response")
-        else:
-            if folder is None and not listing.cleanup:
-                listing, _ = read_page(client, listing.url, "Bookmarks", report)
-            batch(client, listing, items, folder, report, cache)
-        if folder is None:
             site = urljoin(listing.url, "/").rstrip("/")
-            if cleanup:
-                report("Refreshing bookmarks in 1 second")
-                sleep(1)
-                return scan_pages(client, site, cache, report, rebuild=True)
-            cache.remove_bookmarks(listing.account, items)
-            return cached_bookmarks(site, cache)
+            report("Refreshing bookmarks in 1 second")
+            sleep(1)
+            return scan_pages(client, site, cache, report, rebuild=True)
+        batch(client, listing, items, folder, report, cache)
         return len(items)
 
 
