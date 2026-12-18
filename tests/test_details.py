@@ -105,16 +105,18 @@ def test_property_groups(window, monkeypatch):
         "File types",
         "Collages",
         "Links",
+        "Extensions",
         "Files",
     ]
-    for group in rows[2:]:
+    for group in [*rows[2:6], rows[7]]:
         assert group.isExpanded()
         assert group.text(1) == str(group.childCount())
     assert rows[2].child(1).text(0) == "Tag 2"
     assert rows[2].child(1).text(1) == "green"
     assert rows[4].child(0).toolTip(1) == title
     assert rows[5].child(0).text(1) == data.links[0]
-    assert rows[6].child(0).text(1) == "Demo  (1 GiB)"
+    assert rows[6].text(1) == "No extension × 1"
+    assert rows[7].child(0).text(1) == "Demo  (1 GiB)"
     tree.setCurrentItem(rows[4].child(0))
     tree.copy_value()
     clipboard.setText.assert_called_once_with(title)
@@ -123,6 +125,42 @@ def test_property_groups(window, monkeypatch):
     )
     assert tree.topLevelItemCount() == 1
     assert tree.topLevelItem(0).text(1) == "Next"
+
+
+def test_file_folders_and_extension_counts(window, monkeypatch):
+    clipboard = Mock()
+    monkeypatch.setattr("empremote.torrents.QApplication.clipboard", lambda: clipboard)
+    tree = window.details.properties
+    files = [
+        ["File Name", "Size"],
+        ["Images/Set/a.JPG", "1 MiB"],
+        ["Audio/Set/a.mp3", "2 MiB"],
+        ["Images/b.jpg", "3 MiB"],
+        ["notes.txt", "1 KiB"],
+    ]
+    tree.populate(
+        details.Details(17, "Demo", None, {}, [], "", files), show_title=False
+    )
+    assert tree.topLevelItem(0).text(1) == "JPG × 2, MP3 × 1, TXT × 1"
+    group = tree.topLevelItem(1)
+    assert group.text(1) == "4"
+    images, audio, notes = [group.child(i) for i in range(3)]
+    assert images.text(1) == "Images/  (2)"
+    assert audio.text(1) == "Audio/  (1)"
+    assert notes.text(1) == "notes.txt  (1 KiB)"
+    assert not images.isExpanded()
+    images.setExpanded(True)
+    assert not audio.isExpanded()
+    subset = images.child(0)
+    assert subset.text(1) == "Set/  (1)"
+    assert not subset.isExpanded()
+    subset.setExpanded(True)
+    leaf = subset.child(0)
+    assert leaf.text(1) == "a.JPG  (1 MiB)"
+    assert leaf.toolTip(1) == "Images/Set/a.JPG  (1 MiB)"
+    tree.setCurrentItem(leaf)
+    tree.copy_value()
+    clipboard.setText.assert_called_once_with(leaf.toolTip(1))
 
 
 def test_open_without_cover(window, qtbot):

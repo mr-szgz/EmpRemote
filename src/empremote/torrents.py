@@ -1,4 +1,6 @@
+from collections import Counter
 from functools import partial
+from pathlib import PurePosixPath
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
@@ -136,7 +138,7 @@ class PropertyList(QTreeWidget):
 
     def copy_value(self):
         for item in self.selectedItems():
-            QApplication.clipboard().setText(item.text(1))
+            QApplication.clipboard().setText(item.toolTip(1))
 
     def add_value(self, label, value):
         item = QTreeWidgetItem(self, [label, value])
@@ -152,6 +154,39 @@ class PropertyList(QTreeWidget):
             item.setToolTip(1, value)
         group.setExpanded(True)
 
+    def add_files(self, files):
+        paths = [
+            (PurePosixPath(name.replace("\\", "/")), size)
+            for name, size in files
+            if (name, size) != ("File Name", "Size")
+        ]
+        if not paths:
+            return
+        types = Counter(
+            path.suffix[1:].upper() if path.suffix else "No extension"
+            for path, _ in paths
+        )
+        self.add_value(
+            "Extensions",
+            ", ".join(f"{ext} × {count}" for ext, count in types.most_common()),
+        )
+        group = self.add_value("Files", str(len(paths)))
+        folders = {}
+        counts = Counter()
+        for index, (path, size) in enumerate(paths, 1):
+            parent = group
+            for folder in reversed(path.parents[:-1]):
+                if folder not in folders:
+                    folders[folder] = QTreeWidgetItem(parent, ["Folder"])
+                counts[folder] += 1
+                parent = folders[folder]
+            item = QTreeWidgetItem(parent, [f"File {index}", f"{path.name}  ({size})"])
+            item.setToolTip(1, f"{path}  ({size})")
+        for folder, item in folders.items():
+            item.setText(1, f"{folder.name}/  ({counts[folder]})")
+            item.setToolTip(1, f"{folder}/")
+        group.setExpanded(True)
+
     def populate(self, data, *, show_title):
         self.clear()
         if show_title:
@@ -164,9 +199,7 @@ class PropertyList(QTreeWidget):
             elif value:
                 self.add_value(label, value)
         self.add_group("Links", "Link", data.links)
-        self.add_group(
-            "Files", "File", [f"{name}  ({size})" for name, size in data.files]
-        )
+        self.add_files(data.files)
 
 
 class DetailDock(QDockWidget):

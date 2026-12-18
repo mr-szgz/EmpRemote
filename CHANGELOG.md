@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added sorting by size, title, and upload date to every torrent grid, with an option to restore tracker order.
+- Added collapsible folders with file counts and a summary of file counts by extension to Torrent Details.
+
+### Fixed
+
+- Excluded the file table header from the Files list and file counts in Torrent Details.
 
 ## [0.8.0] - 2026-12-18
 
