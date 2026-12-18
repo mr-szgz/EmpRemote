@@ -219,6 +219,16 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     assert bar.value() == bar.maximum()
     assert dock.copy_button.geometry().right() == dock.log.geometry().right()
     assert dock.copy_button.geometry().bottom() < dock.log.geometry().top()
+    dock.begin(1, "Index bookmark details")
+    dock.update_task(1, "Torrent 42 - Reading tags", 5, 20, step=(3, 4))
+    overall, current = dock.bars
+    qtbot.waitUntil(lambda: current.geometry().bottom() < dock.log.geometry().top())
+    assert overall.geometry().bottom() < current.geometry().top()
+    assert (overall.value(), overall.maximum()) == (5, 20)
+    assert (current.value(), current.maximum()) == (3, 4)
+    assert "Torrent 42" in current.text()
+    dock.finish(1, cancelled=True)
+    assert overall.isHidden() and current.isHidden()
     dock.copy_button.click()
     clipboard.setText.assert_called_once_with(dock.log.toPlainText())
 

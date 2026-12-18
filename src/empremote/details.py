@@ -22,7 +22,7 @@ def torrent_id(value):
 class Details:
     number: int
     title: str
-    cover: str
+    cover: str | None
     properties: dict
     links: list
     description: str
@@ -34,7 +34,8 @@ def parse_details(page, url, number, tags):
     cells = row.find_all("td", recursive=False)
     uploaded = page.select_one(".boxstat .time")
     description = page.select_one("#descbox .body")
-    cover = urljoin(url, page.select_one("#coverimage img")["src"])
+    artwork = page.select_one("#coverimage")
+    cover = urljoin(url, artwork.img["src"]) if artwork is not None else None
     sources = [urljoin(url, a["href"]) for a in description.select("a[href]")]
     sources.extend(
         re.findall(r"https?://[^\s<>]+", description.get_text(" ", strip=True))
@@ -139,7 +140,7 @@ def index_details(cache, site, numbers, index, total, *, report):
     """Process cached rows together, yielding the worker after each tracker lookup."""
 
     def progress(message, done=0, steps=0):
-        report(f"Torrent {number} - {message}", index, total)
+        report(f"Torrent {number} - {message}", index, total, step=(done, steps))
 
     batch = []
     for number in numbers:

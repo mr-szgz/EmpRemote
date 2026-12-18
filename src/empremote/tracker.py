@@ -155,7 +155,7 @@ def fetch(url, kind, *, report, cache):
 
 def fetch_bookmark_page(url, current, total, cache, *, report):
     def progress(message, done=0, steps=0):
-        report(message, current, total)
+        report(f"Page {current + 1} - {message}", current, total, step=(done, steps))
 
     return fetch(url, "Bookmarks", report=progress, cache=cache)
 

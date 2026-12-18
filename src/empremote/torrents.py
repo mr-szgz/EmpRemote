@@ -191,13 +191,14 @@ class DetailDock(QDockWidget):
         for label, value in data.properties.items():
             if value:
                 QTreeWidgetItem(self.properties, [label, value])
-        self.cover.show()
+        self.cover.setVisible(bool(data.cover))
         self.content.show()
         self.load_cover()
 
     def load_cover(self):
         if (
             self.data
+            and self.data.cover
             and self.isVisible()
             and not self.loader.isActive()
             and self.cover.pixmap().isNull()

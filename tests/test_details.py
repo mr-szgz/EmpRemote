@@ -21,11 +21,17 @@ PAGE = b"""
 <blockquote><a href="https://img.invalid/test.png"><img class="scale_image" data-src="/second.jpg"></a></blockquote></div></div>"""
 
 
-def test_lookup(monkeypatch, tmp_path):
+@pytest.mark.parametrize("has_cover", [True, False])
+def test_lookup(monkeypatch, tmp_path, has_cover):
     cache = app.Cache(tmp_path / "details.duckdb")
     client = Mock()
+    page = (
+        PAGE
+        if has_cover
+        else PAGE.replace(b'<div id="coverimage"><img src="/cover.jpg"></div>', b"")
+    )
     client.get.return_value = Mock(
-        url=SITE + "/torrents.php?id=17", status=200, body=lambda: PAGE
+        url=SITE + "/torrents.php?id=17", status=200, body=lambda: page
     )
     client.post.return_value = Mock(status=200, json=lambda: [{"name": "demo"}])
     monkeypatch.setattr(details, "session", lambda: nullcontext(client))
@@ -33,6 +39,7 @@ def test_lookup(monkeypatch, tmp_path):
     number = details.torrent_id(SITE + "/torrents.php?id=17#torrent42")
     assert number == details.torrent_id("17") == 17
     data = details.lookup(cache, SITE, number, False, report=Mock())
+    assert data.cover == (SITE + "/cover.jpg" if has_cover else None)
     assert client.post.call_args.kwargs["form"] == {"groupid": "17", "auth": "private"}
     assert data.properties["Tags"] == "demo"
     assert data.links == ["https://img.invalid/test.png"]
@@ -76,6 +83,17 @@ def window(qtbot, monkeypatch, tmp_path):
     for url in [data.cover, *data.links]:
         win.cache.store_thumbnail(url, b"P6\n1 1\n255\nabc")
     return win
+
+
+def test_open_without_cover(window, qtbot):
+    data = window.cache.details(window.site(), 17)
+    data["cover"] = None
+    window.cache.store_details(window.site(), 17, data)
+    window.open_torrent(17)
+    qtbot.waitUntil(lambda: window.details.data is not None)
+    assert window.details.cover.isHidden()
+    assert not window.details.loader.isActive()
+    assert window.tabs.currentWidget().body.toPlainText() == "Hello"
 
 
 def test_lookup_tabs(window, qtbot):
@@ -152,12 +170,19 @@ def test_load_all(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: page.view.count() == 2)
     task = window.activity.active[page.pages_job]
     assert (task.done, task.total) == (2, 3)
+    assert task.step == ("Page 2 - Reading bookmarks", 3, 5)
     assert page.view.isEnabled()
     qtbot.waitUntil(lambda: page.index_job.isActive())
     assert [page.item_id(page.view.item(i)) for i in range(3)] == [17, 18, 19]
     assert [item.number for item in page.selected()] == [17]
     assert not page.more.isEnabled()
     assert window.connection.isEnabled()
+    qtbot.waitUntil(lambda: page.index_position == 2)
+    assert window.activity.active[page.index_job].step == (
+        "Torrent 18 - Reading properties",
+        2,
+        4,
+    )
     qtbot.waitUntil(lambda: not page.index_job.isActive())
     assert fetched == [f"{site}/bookmarks.php?page={i}" for i in (2, 3)]
     assert indexed == [18, 19]

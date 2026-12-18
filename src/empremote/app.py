@@ -393,7 +393,7 @@ class TorrentGrid(Browser):
             number = data.number
             self.tags.add(number, set(data.properties["Tags"].split(", ")) - {""})
             item = self.view.numbers[number]
-            if not item.data(Qt.UserRole).cover:
+            if data.cover and not item.data(Qt.UserRole).cover:
                 self.view.pending[self.view.row(item)] = data.cover
             self.filter_item(number)
         if not self.view.timer.isActive():

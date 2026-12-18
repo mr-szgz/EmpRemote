@@ -24,6 +24,7 @@ class Task:
     background: bool
     done: int = 0
     total: int = 0
+    step: tuple[str, int, int] | None = None
 
 
 class Activity(QDockWidget):
@@ -48,12 +49,14 @@ class Activity(QDockWidget):
         self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.log.verticalScrollBar().rangeChanged.connect(self.scroll_to_bottom)
-        layout.addWidget(self.log)
+        self.progress_layout = QVBoxLayout()
+        layout.addLayout(self.progress_layout)
+        layout.addWidget(self.log, stretch=1)
         self.progress = QProgressBar()
         self.hide_progress = QTimer(self, singleShot=True, interval=950)
         self.hide_progress.timeout.connect(self.progress.hide)
         self.progress.hide()
-        layout.addWidget(self.progress)
+        self.progress_layout.addWidget(self.progress)
         self.bars.append(self.progress)
 
     def configure_threads(self, threads):
@@ -81,9 +84,11 @@ class Activity(QDockWidget):
         self.active[key] = Task(name, monotonic(), background)
         self.update_task(key, "Started")
 
-    def update_task(self, key, message, done=0, total=0):
+    def update_task(self, key, message, done=0, total=0, *, step=None):
         task = self.active[key]
         task.done, task.total = done, total
+        if step is not None:
+            task.step = (message, *step)
         count = f"  {done:,}/{total:,}" if total else ""
         self.write(f"[{task.name}] {message}{count}")
         self.display()
@@ -101,6 +106,8 @@ class Activity(QDockWidget):
             self.display()
         else:
             self.clock.stop()
+            for bar in self.bars[1:]:
+                bar.hide()
             if self.pool_size != self.threads:
                 self.configure_threads(self.threads)
             if task.total and task.done == task.total:
@@ -117,14 +124,19 @@ class Activity(QDockWidget):
         task = tasks[0]
         duration = int(monotonic() - task.start)
         self.status.showMessage(f"{task.name}  {duration // 60:02}:{duration % 60:02}")
-        while len(self.bars) < len(tasks):
+        rows = []
+        for item in tasks:
+            rows.append((item.name, item.done, item.total))
+            if item.step is not None:
+                rows.append(item.step)
+        while len(self.bars) < len(rows):
             bar = QProgressBar()
-            self.widget().layout().addWidget(bar)
+            self.progress_layout.addWidget(bar)
             self.bars.append(bar)
-        for bar, item in zip(self.bars, tasks):
-            bar.setRange(0, item.total)
-            bar.setValue(item.done)
-            bar.setFormat(f"{item.name}   %v / %m")
+        for bar, (name, done, total) in zip(self.bars, rows):
+            bar.setRange(0, total)
+            bar.setValue(done)
+            bar.setFormat(f"{name}   %v / %m   (%p%)")
             bar.show()
-        for bar in self.bars[len(tasks) :]:
+        for bar in self.bars[len(rows) :]:
             bar.hide()

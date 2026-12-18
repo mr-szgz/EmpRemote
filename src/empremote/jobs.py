@@ -15,8 +15,8 @@ class Job(QTimer):
         self.events = SimpleQueue()
         self.timeout.connect(self.poll)
 
-    def report(self, message, done=0, total=0):
-        self.events.put((message, done, total))
+    def report(self, message, done=0, total=0, *, step=None):
+        self.events.put((message, done, total, step))
 
     def start(self, name, operation, receive, *, advance=None):
         if not self.background:
@@ -49,8 +49,8 @@ class Job(QTimer):
             return
         finished = self.future.done()
         while not self.events.empty():
-            message, done, total = self.events.get()
-            self.activity.update_task(self, message, done, total)
+            message, done, total, step = self.events.get()
+            self.activity.update_task(self, message, done, total, step=step)
             self.progress.emit(done, total)
         if not finished:
             return

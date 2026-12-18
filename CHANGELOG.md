@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Added
+
+- Added separate progress bars above the Activity log for overall progress and the current page or torrent, with counts and percentages.
+
+### Fixed
+
+- Fixed torrent lookups and indexing stopping when a torrent had no cover image.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
