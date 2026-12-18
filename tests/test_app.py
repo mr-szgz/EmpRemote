@@ -1,0 +1,275 @@
+from contextlib import nullcontext
+from unittest.mock import Mock
+
+import pytest
+from PySide6.QtCore import QSettings
+
+from empremote import app, status, tracker
+
+SITE = "https://test.invalid"
+HTML = b"""<div id="userinfo_username"><a href="/user.php?id=1">Test</a></div><div id="content">
+<form><input name="action" value="remove_snatched"><input name="auth" value="fixture">
+<input name="userid" value="1"><input value="Remove Snatched"></form>
+<div class="torrent_grid__torrent">
+<div class="torrent__cover" style="background-image: url(https://test.invalid/cover.png)"></div>
+<h3>Example</h3><span class="seeders">3</span><span class="leechers">1</span><span class="torrent__size">1 GiB</span>
+<a title="Download Torrent" href="/torrents.php?action=download&amp;id=123"></a>
+<i data-action="unbookmark" data-action-parameters='{"type":"torrent","id":123}'></i>
+</div><a href="/bookmarks.php?page=2">Next &gt;</a></div>"""
+
+
+@pytest.fixture(autouse=True)
+def isolate_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "cache_path", lambda: tmp_path / "test.duckdb")
+
+
+def listing(client, cache):
+    url = SITE + tracker.BOOKMARKS
+    client.get.return_value.url = url
+    client.get.return_value.body.return_value = HTML
+    return tracker.load(client, url, "Bookmarks", Mock(), cache)
+
+
+def test_grid(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        status,
+        "fetch_status",
+        lambda report: ("Online", "Now", [], [("Tracker", "Online", "")]),
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
+    )
+    window = app.Window()
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: window.tabs.widget(0).table.topLevelItemCount() == 1)
+    data = listing(Mock(), window.cache)
+    data.rows.append(
+        tracker.Torrent("Another", "1 GiB", "2", "1", "/download", "", 124)
+    )
+    page = window.pages[0]
+    page.render(data)
+    window.tabs.setCurrentIndex(1)
+    assert page.more.isEnabled()
+    assert not page.remove.isEnabled()
+    page.view.selectAll()
+    assert [x.number for x in page.selected()] == [123, 124]
+    assert page.remove.isEnabled()
+    assert page.menu.actions()[0].text() == "Remove Snatched"
+    last = tracker.Listing(
+        SITE + "/bookmarks.php?page=2",
+        [data.rows[1], tracker.Torrent("Last", "2 GiB", "1", "0", "/get", "", 125)],
+        {},
+        data.cleanup,
+    )
+    fetch = Mock(return_value=last)
+    monkeypatch.setattr(tracker, "fetch", fetch)
+    page.more.click()
+    qtbot.waitUntil(lambda: page.view.count() == 3)
+    assert fetch.call_args.args[0] == SITE + "/bookmarks.php?page=2"
+    assert not page.more.isEnabled()
+    assert [x.number for x in page.selected()] == [123, 124]
+    window.host.setCurrentText("https://test.invalid")
+    assert page.view.count() == 0
+    assert not page.cleanup.isEnabled()
+
+
+def test_actions(monkeypatch, tmp_path):
+    client = Mock()
+    cache = app.Cache(app.cache_path())
+    data = listing(client, cache)
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    tracker.act(data, [], cleanup="Remove Snatched", report=Mock(), cache=cache)
+    assert client.post.call_args.kwargs["form"] == {
+        "action": "remove_snatched",
+        "auth": "fixture",
+        "userid": "1",
+    }
+    tracker.batch(client, data, data.rows, None, Mock(), cache)
+    assert client.get.call_args.kwargs["params"] == {
+        "action": "remove",
+        "type": "torrent",
+        "auth": "fixture",
+        "id": 123,
+    }
+    client.get.return_value.headers = {"content-disposition": "attachment"}
+    client.get.return_value.body.return_value = b"sample"
+    tracker.batch(client, data, data.rows, tmp_path, Mock(), cache)
+    assert (tmp_path / "123.torrent").read_bytes() == b"sample"
+    assert client.get.call_args.args[0] == SITE + "/torrents.php?action=download&id=123"
+
+
+def test_status():
+    result = status.parse_status(
+        '<h3 class="panel-title">Online<small>Now</small></h3><div class="panel-body">Notice</div><div><h4>Host<span class="label">Offline</span></h4><p></p></div>'
+    )
+    assert result == ("Online", "Now", ["Notice"], [("Host", "Offline", "")])
+
+
+def test_search_and_collages():
+    from bs4 import BeautifulSoup
+
+    assert (
+        tracker.search_url(SITE, "taglist", "one two")
+        == SITE + "/torrents.php?taglist=one+two"
+    )
+    assert (
+        tracker.search_url(SITE, "searchtext", "A&B")
+        == SITE + "/torrents.php?searchtext=A%26B"
+    )
+    soup = BeautifulSoup(
+        """
+    <div id="content">
+    <table><tr><td><strong><a href="/collage/3">Collection</a></strong></td></tr></table>
+    <table class="torrent_table" id="torrent_table"><tr class="torrent">
+    <td><a title="Download Torrent" href="/download"></a><a href="/torrents.php?id=32">Result</a></td>
+    <td class="nobr">Today</td><td class="nobr">2 GiB</td><td>4</td><td>27</td><td>3</td><td>Owner</td>
+    </tr></table></div>""",
+        "html.parser",
+    )
+    assert tracker.collages(soup) == [("Collection", [("Result", 32)])]
+    assert tracker.search_results(soup) == [
+        tracker.Torrent("Result", "2 GiB", "27", "3", "/download", "", 32)
+    ]
+
+
+def test_bookmark_activity(qtbot, monkeypatch, tmp_path):
+    from threading import Event
+
+    from PySide6.QtCore import Qt
+
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
+    )
+    window = app.Window()
+    qtbot.addWidget(window)
+    window.show()
+    dock = window.activity
+    qtbot.waitUntil(lambda: not dock.active)
+    assert window.dockWidgetArea(dock) == Qt.BottomDockWidgetArea
+    assert dock.isVisible()
+    gate = Event()
+    client = Mock()
+    url = SITE + "/bookmarks.php?page=3&auth=secret"
+
+    def request(*args, **kwargs):
+        gate.wait(timeout=3)
+        return Mock(url=url, status=200, body=lambda: HTML)
+
+    client.get.side_effect = request
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    window.pages[0].request(url)
+    qtbot.waitUntil(
+        lambda: "GET test.invalid/bookmarks.php page 3" in dock.log.toPlainText()
+    )
+    assert dock.progress.isVisible()
+    assert (dock.progress.value(), dock.progress.maximum()) == (1, 5)
+    assert "Bookmarks" in window.statusBar().currentMessage()
+    gate.set()
+    qtbot.waitUntil(lambda: window.pages[0].view.count() == 1)
+    log = dock.log.toPlainText()
+    assert "HTTP 200" in log and "Rendered 1 rows on page 3" in log
+    assert "secret" not in log and "fixture" not in log
+    assert "Completed in" in log
+    dock.close()
+    dock.toggleViewAction().trigger()
+    assert dock.isVisible()
+
+
+def test_overlapping_activity(qtbot):
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote.activity import Activity
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dock = Activity(window)
+    dock.begin(1, "Load bookmarks")
+    dock.begin(2, "Visible covers", True)
+    dock.update_task(2, "Reading", 2, 8)
+    assert dock.progress.maximum() == 0
+    dock.finish(1)
+    assert dock.progress.value() == 2
+    dock.finish(2, TimeoutError("sensitive URL"))
+    assert "TimeoutError" in dock.log.toPlainText()
+    assert "sensitive URL" not in dock.log.toPlainText()
+
+
+def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
+    cache = app.Cache(app.cache_path())
+    data = listing(Mock(), cache)
+    cache.store_page(
+        "test.invalid/1",
+        "Collages",
+        1,
+        [("Collection", [("First", 31), ("Second", 32)])],
+    )
+    cache.store_page(
+        "test.invalid/1",
+        "Bookmarks",
+        2,
+        [data.rows[0], tracker.Torrent("Next", "1 GiB", "2", "1", "", "", 124)],
+    )
+    cache.store_thumbnail(data.rows[0].cover, b"thumbnail")
+    cache.store_torrent(SITE + data.rows[0].download, b"torrent")
+    cache.db.close()
+    restored = app.Cache(app.cache_path())
+    assert restored.db.execute("SELECT id FROM bookmarks ORDER BY page").fetchall() == [
+        (123,),
+        (124,),
+    ]
+    assert restored.db.execute("SELECT title,titles FROM collages").fetchall() == [
+        ("Collection", ["First", "Second"])
+    ]
+    assert app.image(restored, data.rows[0].cover, 123, 0, 1, report=Mock()) == (
+        b"thumbnail",
+        True,
+    )
+    client = Mock()
+    tracker.batch(client, data, data.rows, tmp_path, Mock(), restored)
+    client.get.assert_not_called()
+    assert (tmp_path / "123.torrent").read_bytes() == b"torrent"
+    restored.db.close()
+
+
+def test_window_restore(qtbot, monkeypatch, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QAction
+
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
+    )
+    first = app.Window()
+    qtbot.addWidget(first)
+    first.show()
+    qtbot.waitUntil(lambda: not first.activity.active)
+    assert any(
+        action.text() == "Dracula" and action.isChecked()
+        for action in first.findChildren(QAction)
+    )
+    first.resize(760, 520)
+    first.addDockWidget(Qt.TopDockWidgetArea, first.activity)
+    first.tabs.setCurrentIndex(3)
+    first.pages[2].field.setCurrentIndex(1)
+    first.close()
+    second = app.Window()
+    qtbot.addWidget(second)
+    second.show()
+    qtbot.waitUntil(lambda: not second.activity.active)
+    assert second.tabs.currentIndex() == 3
+    assert second.pages[2].field.currentIndex() == 1
+    assert second.dockWidgetArea(second.activity) == Qt.TopDockWidgetArea
+    assert second.size() == first.size()

@@ -1,0 +1,11 @@
+[tools]
+powershell = "latest"
+python = "3.12"
+uv = "latest"
+
+[tasks]
+build = "uv run --locked python packaging/build.py"
+setup = "uv sync --locked"
+start = "uv run python -m empremote"
+test = "uv run pytest -q"
+check = ["uv run ruff check", "uv run ruff format --check", "uv run pytest -q"]

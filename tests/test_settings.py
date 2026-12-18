@@ -1,0 +1,87 @@
+from unittest.mock import Mock
+
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QMessageBox
+
+from empremote import app, status
+from empremote.cache import Cache
+from empremote.gallery import scan_links
+
+
+def test_settings(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "cache_path", lambda: tmp_path / "settings.duckdb")
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
+    )
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    w = app.Window()
+    qtbot.addWidget(w)
+    w.show()
+    w.cache.store_thumbnail("cover", b"abc")
+    w.open_settings()
+    w.open_settings()
+    tab = w.preferences
+    assert w.tabs.count() == 6
+    assert w.tabs.currentWidget() is tab
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    assert tab.rows["thumbnails"][0].text() == "1"
+    tab.age.setValue(120)
+    assert tab.save_button.isEnabled()
+    tab.reset_button.click()
+    assert tab.age.value() == 60
+    tab.age.setValue(90)
+    tab.save_button.click()
+    assert w.cache.minutes == 90 and w.settings.value("cacheMinutes", type=int) == 90
+    prompt = Mock(
+        side_effect=[
+            QMessageBox.Cancel,
+            QMessageBox.Discard,
+            QMessageBox.Save,
+            QMessageBox.Yes,
+            QMessageBox.Cancel,
+        ]
+    )
+    monkeypatch.setattr(QMessageBox, "question", prompt)
+    tab.age.setValue(30)
+    w.close_tab(tab)
+    assert w.tabs.currentWidget() is tab
+    w.close_tab(tab)
+    assert w.tabs.count() == 5 and tab.age.value() == 90
+    w.open_settings()
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    tab.age.setValue(15)
+    w.close_tab(tab)
+    assert w.cache.minutes == 15
+    w.open_settings()
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    tab.rows["thumbnails"][2].click()
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    assert tab.rows["thumbnails"][0].text() == "0"
+    tab.age.setValue(100)
+    assert not w.close()
+    tab.reset_button.click()
+
+
+def test_clear(tmp_path):
+    cache = Cache(tmp_path / "cache.duckdb")
+    cache.store_torrent("torrent", b"torrent")
+    cache.store_thumbnail("cover", b"image")
+    cache.store_previews(["a"], ["b"])
+    report = Mock()
+    stats = cache.clear("thumbnails", report=report)
+    assert stats["thumbnails"] == (0, 0)
+    assert stats["torrent_files"] == (1, 7)
+    assert cache.torrent("torrent") == b"torrent"
+    assert all(stat == (0, 0) for stat in cache.clear(None, report=report).values())
+
+
+def test_media_scan():
+    url = "https://media.invalid/preview.jpg"
+    assert scan_links(
+        [url, url, "https://media.invalid/movie.mp4", "https://media.invalid/about"],
+        report=Mock(),
+    ) == [url]

@@ -1,0 +1,27 @@
+[project]
+name = "empremote"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6>=6.8,<7",
+    "qt-themes>=0.4.1,<0.5",
+    "platformdirs>=4",
+    "playwright>=1.50",
+    "beautifulsoup4>=4.13",
+    "duckdb>=2.0.1",
+    "markdownify>=1.2.4",
+    "gallery-dl==1.32.22",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project.gui-scripts]
+empremote = "empremote.app:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.9"]
+
+[tool.pytest.ini_options]
+qt_api = "pyside6"

@@ -1,0 +1,217 @@
+from functools import partial
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QDockWidget,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSplitter,
+    QTextBrowser,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .details import lookup, torrent_id
+from .gallery import Gallery, scan_links
+from .images import image
+from .jobs import Job
+
+
+class Torrents(QWidget):
+    kind = "Torrents"
+
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.query = QLineEdit(placeholderText="Torrent ID or URL")
+        row.addWidget(self.query)
+        button = QPushButton("Open")
+        button.clicked.connect(self.open)
+        self.query.returnPressed.connect(self.open)
+        row.addWidget(button)
+        self.view = QTreeWidget(rootIsDecorated=False, alternatingRowColors=True)
+        self.view.setHeaderLabels(["ID", "Torrent"])
+        self.view.itemSelectionChanged.connect(window.selection_changed)
+        self.view.itemDoubleClicked.connect(
+            lambda item, col: window.open_torrent(item.data(0, Qt.UserRole))
+        )
+        layout.addWidget(self.view)
+
+    def open(self):
+        self.window.open_torrent(torrent_id(self.query.text()))
+        self.query.clear()
+
+    def refresh(self):
+        self.view.clear()
+        for number, title in self.window.cache.history(self.window.site()):
+            item = QTreeWidgetItem(self.view, [str(number), title])
+            item.setData(0, Qt.UserRole, number)
+
+
+class TorrentTab(QWidget):
+    def __init__(self, window, number):
+        super().__init__()
+        self.number = number
+        self.kind = str(number)
+        self.window = window
+        self.links = []
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.title = QLabel(wordWrap=True, textFormat=Qt.PlainText)
+        self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        row.addWidget(self.title, 1)
+        self.scan = QPushButton("Scan links")
+        self.scan.setEnabled(False)
+        self.scan.clicked.connect(self.scan_links)
+        row.addWidget(self.scan)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(lambda: window.details.select(number, refresh=True))
+        row.addWidget(refresh)
+        content = QSplitter(Qt.Vertical)
+        layout.addWidget(content)
+        self.body = QTextBrowser(openLinks=False)
+        content.addWidget(self.body)
+        self.gallery = Gallery(window, number)
+        content.addWidget(self.gallery)
+        self.files = QTreeWidget(rootIsDecorated=False, alternatingRowColors=True)
+        self.files.setHeaderLabels(["File", "Size"])
+        self.files.header().setStretchLastSection(False)
+        self.files.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        content.addWidget(self.files)
+
+    def scan_links(self):
+        self.window.job.start(
+            f"Scan links for {self.number}",
+            partial(scan_links, self.links),
+            self.scanned,
+        )
+
+    def scanned(self, urls):
+        self.window.cache.store_previews(self.links, urls)
+        self.gallery.populate(urls)
+        if not urls:
+            self.window.statusBar().showMessage("No supported images", 4000)
+
+    def render(self, data):
+        self.scan.setEnabled(bool(data.links))
+        if self.links != data.links:
+            self.links = data.links
+            self.gallery.populate(self.window.cache.previews(self.links))
+        self.title.setText(data.title)
+        self.body.setMarkdown(data.description)
+        self.body.setVisible(bool(data.description))
+        self.files.clear()
+        self.files.addTopLevelItems([QTreeWidgetItem(row) for row in data.files])
+        self.files.setVisible(bool(data.files))
+
+
+class DetailDock(QDockWidget):
+    def __init__(self, window):
+        super().__init__("Torrent Details", window)
+        self.setObjectName("torrentDetails")
+        self.window = window
+        self.job = Job(self, window.activity, background=True)
+        self.loader = Job(self, window.activity, background=True)
+        self.delay = QTimer(self, interval=500, singleShot=True)
+        self.delay.timeout.connect(self.fetch)
+        self.number = None
+        self.data = None
+        self.generation = 0
+        self.content = QSplitter(Qt.Vertical)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.content)
+        self.setWidget(panel)
+        self.cover = QLabel(alignment=Qt.AlignCenter)
+        self.cover.setMaximumHeight(270)
+        self.content.addWidget(self.cover)
+        self.properties = QTreeWidget(
+            rootIsDecorated=False, alternatingRowColors=True, wordWrap=True
+        )
+        self.properties.setHeaderLabels(["Property", "Value"])
+        self.properties.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.content.addWidget(self.properties)
+        self.content.setSizes([240, 380])
+        self.content.hide()
+        self.visibilityChanged.connect(self.load_cover)
+
+    def select(self, number, *, refresh=False):
+        self.delay.stop()
+        self.generation += 1
+        self.number = number
+        self.refresh = refresh
+        self.data = None
+        self.cover.clear()
+        self.properties.clear()
+        self.content.hide()
+        if number is not None:
+            self.delay.start()
+
+    def fetch(self):
+        if self.number is not None and not self.job.isActive():
+            self.job.start(
+                f"Torrent {self.number}",
+                partial(
+                    lookup,
+                    self.window.cache,
+                    self.window.site(),
+                    self.number,
+                    self.refresh,
+                ),
+                partial(self.receive, self.generation),
+            )
+
+    def receive(self, generation, data):
+        if generation != self.generation:
+            self.delay.start()
+            return
+        self.data = data
+        current = self.window.tabs.currentWidget()
+        if isinstance(current, TorrentTab):
+            current.render(data)
+            self.window.tabs.setTabToolTip(
+                self.window.tabs.indexOf(current), data.title
+            )
+        else:
+            QTreeWidgetItem(self.properties, ["Title", data.title])
+        for label, value in data.properties.items():
+            if value:
+                QTreeWidgetItem(self.properties, [label, value])
+        self.cover.show()
+        self.content.show()
+        self.load_cover()
+
+    def load_cover(self):
+        if (
+            self.data
+            and self.isVisible()
+            and not self.loader.isActive()
+            and self.cover.pixmap().isNull()
+        ):
+            self.loader.start(
+                "Torrent cover",
+                partial(image, self.window.cache, self.data.cover, self.number, 0, 1),
+                partial(self.display, self.generation),
+            )
+
+    def display(self, generation, result):
+        if generation != self.generation:
+            self.load_cover()
+            return
+        data, _ = result
+        pixmap = QPixmap()
+        pixmap.loadFromData(data)
+        self.cover.setPixmap(
+            pixmap.scaled(290, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        )

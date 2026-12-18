@@ -1,0 +1,143 @@
+from functools import partial
+
+from PySide6.QtCore import QLocale, Qt
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .cache import CACHES
+from .jobs import Job
+
+
+class Settings(QWidget):
+    kind = "Settings"
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.hide()
+        self.host = window
+        self.cache = window.cache
+        layout = QVBoxLayout(self)
+        title = QLabel("Application Settings")
+        font = title.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.3)
+        title.setFont(font)
+        layout.addWidget(title)
+        group = QGroupBox("Caches")
+        layout.addWidget(group)
+        form = QVBoxLayout(group)
+        ages = QFormLayout()
+        self.age = QSpinBox(minimum=1, maximum=525600, suffix=" min")
+        self.age.setMaximumWidth(145)
+        ages.addRow("Details and preview link lifetime", self.age)
+        form.addLayout(ages)
+        self.table = QWidget()
+        form.addWidget(self.table)
+        grid = QGridLayout(self.table)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setColumnStretch(0, 2)
+        grid.setHorizontalSpacing(20)
+        grid.setColumnMinimumWidth(2, 96)
+        for column, label in enumerate(["Cache", "Items", "Data size"]):
+            grid.addWidget(
+                QLabel(label), 0, column, Qt.AlignLeft if column == 0 else Qt.AlignRight
+            )
+        self.rows = {}
+        for row, (table, (label, _)) in enumerate(CACHES.items(), 1):
+            count, size = QLabel(), QLabel()
+            clear = QPushButton("Clear")
+            clear.setAccessibleName(f"Clear {label.lower()}")
+            clear.clicked.connect(partial(self.clear, table))
+            grid.addWidget(QLabel(label), row, 0)
+            grid.addWidget(count, row, 1, Qt.AlignRight)
+            grid.addWidget(size, row, 2, Qt.AlignRight)
+            grid.addWidget(clear, row, 3)
+            self.rows[table] = count, size, clear
+        self.total = QLabel()
+        self.all = QPushButton("Clear all")
+        self.all.clicked.connect(partial(self.clear, None))
+        grid.addWidget(QLabel("Total"), len(CACHES) + 1, 0)
+        grid.addWidget(self.total, len(CACHES) + 1, 2, Qt.AlignRight)
+        grid.addWidget(self.all, len(CACHES) + 1, 3)
+        self.job = Job(self.table, window.activity)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        buttons.addStretch()
+        self.save_button = QPushButton("Save")
+        self.reset_button = QPushButton("Reset")
+        buttons.addWidget(self.reset_button)
+        buttons.addWidget(self.save_button)
+        layout.addStretch()
+        self.age.valueChanged.connect(self.changed)
+        self.save_button.clicked.connect(self.save)
+        self.reset_button.clicked.connect(self.reset)
+        self.reset()
+
+    def refresh(self):
+        if not self.job.isActive():
+            self.job.start("Measure caches", self.cache.measure, self.render)
+
+    def render(self, stats):
+        for table, (count, size) in stats.items():
+            items, volume, clear = self.rows[table]
+            items.setText(f"{count:,}")
+            volume.setText(QLocale().formattedDataSize(size))
+            clear.setEnabled(count > 0)
+        self.total.setText(
+            QLocale().formattedDataSize(sum(size for _, size in stats.values()))
+        )
+        self.all.setEnabled(any(count for count, _ in stats.values()))
+
+    def clear(self, table):
+        label = "all caches" if table is None else "cached " + CACHES[table][0].lower()
+        if (
+            QMessageBox.question(
+                self, "Clear cache", f"Clear {label}?", defaultButton=QMessageBox.No
+            )
+            == QMessageBox.Yes
+        ):
+            self.job.start("Clear cache", partial(self.cache.clear, table), self.render)
+
+    def changed(self):
+        dirty = self.age.value() != self.cache.minutes
+        self.save_button.setEnabled(dirty)
+        self.reset_button.setEnabled(dirty)
+
+    def reset(self):
+        self.age.setValue(self.cache.minutes)
+        self.changed()
+
+    def save(self):
+        self.cache.minutes = self.age.value()
+        self.host.settings.setValue("cacheMinutes", self.cache.minutes)
+        self.host.settings.sync()
+        self.changed()
+        self.host.activity.write("Saved application settings")
+
+    def can_close(self):
+        if self.age.value() == self.cache.minutes:
+            return True
+        choice = QMessageBox.question(
+            self.host,
+            "Application Settings",
+            "Save changes before closing?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if choice == QMessageBox.Cancel:
+            return False
+        if choice == QMessageBox.Save:
+            self.save()
+        else:
+            self.reset()
+        return True
