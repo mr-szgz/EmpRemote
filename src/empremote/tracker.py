@@ -57,6 +57,7 @@ def bookmarks(page):
                         "data-action-parameters"
                     ]
                 )["id"],
+                card.select_one(".time").get_text(strip=True),
             )
         )
     return rows, forms
@@ -78,6 +79,7 @@ def search_results(page):
                 )["href"],
                 "",
                 int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
+                row.select_one("td.nobr .time").get_text(strip=True),
             )
         )
     return rows

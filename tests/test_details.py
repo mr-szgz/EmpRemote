@@ -347,6 +347,48 @@ def cache_tags(window, number, tags):
     window.cache.store_details(window.site(), number, asdict(data))
 
 
+@pytest.mark.parametrize("grid_type", [app.Bookmarks, app.Collage, app.Search])
+def test_grid_sort(window, grid_type, qtbot):
+    page = grid_type(window)
+    qtbot.addWidget(page)
+    listing = grid_listing(window, [30, 31, 32])
+    a, b, c = listing.rows
+    a.title, b.title, c.title = "beta", "Alpha", "charlie"
+    a.size, b.size, c.size = "900 MiB", "1 TB", "25 GB"
+    a.uploaded = "Jan 01 2026, 01:00"
+    data = details.Details(
+        32, c.title, "", {"Tags": [], "Uploaded": "Dec 31 2025, 22:00"}, [], "", []
+    )
+    window.cache.store_details(window.site(), 32, asdict(data))
+    page.render(listing)
+
+    def order(label):
+        page.sort_order.setCurrentText(label)
+        return [page.item_id(page.view.item(i)) for i in range(page.view.count())]
+
+    page.view.numbers[30].setSelected(True)
+    page.size_filter.checks[500, 1000].click()
+    assert order("Size · Largest first") == [31, 32, 30]
+    assert [i.number for i in page.selected()] == [30]
+    assert page.view.numbers[31].isHidden()
+    assert not page.view.numbers[30].isHidden()
+    page.size_filter.clear()
+    assert order("Size · Smallest first") == [30, 32, 31]
+    assert order("Title · A–Z") == [31, 30, 32]
+    assert order("Title · Z–A") == [32, 30, 31]
+    assert order("Uploaded · Newest first") == [30, 32, 31]
+    assert order("Uploaded · Oldest first") == [32, 30, 31]
+    data.number = 31
+    data.properties["Uploaded"] = "Jan 01 2026, 00:01"
+    page.advance_index((data, False))
+    assert order("Uploaded · Oldest first") == [32, 31, 30]
+    order("Size · Largest first")
+    page.add_rows(grid_listing(window, [33]).rows, prepend=True)
+    page.add_rows(grid_listing(window, [34]).rows, prepend=True, offset=1)
+    assert order("Size · Largest first") == [31, 32, 33, 34, 30]
+    assert order("Tracker order") == [33, 34, 30, 31, 32]
+
+
 def test_grid_selection_with_filter(window):
     page = window.pages[0]
     page.render(grid_listing(window, [11, 20, 31]))

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added sorting by size, title, and upload date to every torrent grid, with an option to restore tracker order.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

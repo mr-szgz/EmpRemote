@@ -12,6 +12,7 @@ class Torrent:
     download: str | None
     cover: str | None
     number: int
+    uploaded: str | None = None
 
     @cached_property
     def size_mb(self):

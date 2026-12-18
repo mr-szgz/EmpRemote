@@ -47,6 +47,7 @@ class Cache:
                 account VARCHAR, id BIGINT, title VARCHAR, size VARCHAR,
                 seeds VARCHAR, peers VARCHAR, PRIMARY KEY(account,id)
             );
+            ALTER TABLE torrents ADD COLUMN IF NOT EXISTS uploaded VARCHAR;
             CREATE TABLE IF NOT EXISTS bookmarks (
                 account VARCHAR, page INTEGER, position INTEGER, id BIGINT,
                 PRIMARY KEY(account,id)
@@ -118,7 +119,7 @@ class Cache:
         with self.db.cursor() as db:
             rows = db.execute(
                 """
-                SELECT t.title,t.size,t.seeds,t.peers,b.download,b.cover,b.id
+                SELECT t.title,t.size,t.seeds,t.peers,b.download,b.cover,b.id,t.uploaded
                 FROM bookmark_accounts a
                 JOIN bookmarks b USING(account)
                 JOIN torrents t USING(account,id)
@@ -133,7 +134,8 @@ class Cache:
             return db.execute(
                 """
                 SELECT id, json_extract(payload,'$.properties.Tags')::VARCHAR[],
-                       json_extract_string(payload,'$.cover')
+                       json_extract_string(payload,'$.cover'),
+                       json_extract_string(payload,'$.properties.Uploaded')
                 FROM details WHERE site=? AND id IN (SELECT unnest(?))
             """,
                 [site, numbers],
@@ -163,7 +165,7 @@ class Cache:
                 db.execute(
                     """
                     INSERT OR REPLACE INTO torrents
-                    SELECT ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
+                    SELECT ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
                 """,
                     [
                         account,
@@ -172,6 +174,7 @@ class Cache:
                         [r.size for r in rows],
                         [r.seeds for r in rows],
                         [r.peers for r in rows],
+                        [r.uploaded for r in rows],
                     ],
                 )
             db.execute(

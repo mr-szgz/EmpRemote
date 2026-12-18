@@ -18,6 +18,7 @@ HTML = b"""<div id="userinfo_username"><a href="/user.php?id=1">Test</a></div><d
 <div class="torrent_grid__torrent">
 <div class="torrent__cover" style="background-image: url(https://test.invalid/cover.png)"></div>
 <h3>Example</h3><span class="seeders">3</span><span class="leechers">1</span><span class="torrent__size">1 GiB</span>
+<span class="time">Nov 29 2026, 15:23</span>
 <a title="Download Torrent" href="/torrents.php?action=download&amp;id=123"></a>
 <i data-action="unbookmark" data-action-parameters='{"type":"torrent","id":123}'></i>
 </div><a href="/bookmarks.php?page=2">Next &gt;</a></div>"""
@@ -192,12 +193,14 @@ def test_search():
     <div id="content">
     <table class="torrent_table" id="torrent_table"><tr class="torrent">
     <td><a title="Download Torrent" href="/download"></a><a href="/torrents.php?id=32">Result</a></td>
-    <td class="nobr">Today</td><td class="nobr">2 GiB</td><td>4</td><td>27</td><td>3</td><td>Owner</td>
+    <td class="nobr"><span class="time">Dec 18 2026, 17:37</span></td><td class="nobr">2 GiB</td><td>4</td><td>27</td><td>3</td><td>Owner</td>
     </tr></table></div>""",
         "html.parser",
     )
     assert tracker.search_results(soup) == [
-        tracker.Torrent("Result", "2 GiB", "27", "3", "/download", "", 32)
+        tracker.Torrent(
+            "Result", "2 GiB", "27", "3", "/download", "", 32, "Dec 18 2026, 17:37"
+        )
     ]
 
 
@@ -340,6 +343,7 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
     cache.db.close()
     restored = app.Cache(app.cache_path())
     assert [row.number for row in restored.bookmark_rows("test.invalid")] == [124, 123]
+    assert restored.bookmark_rows("test.invalid")[1].uploaded == "Nov 29 2026, 15:23"
     assert image(restored, data.rows[0].cover, 123, 0, 1, report=Mock()) == (
         b"thumbnail",
         True,

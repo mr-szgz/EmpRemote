@@ -1,4 +1,5 @@
-from functools import partial
+from datetime import datetime
+from functools import cached_property, partial
 from itertools import islice, pairwise
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -77,6 +78,21 @@ class CoverDelegate(QStyledItemDelegate):
             painter.restore()
 
 
+class TorrentItem(QListWidgetItem):
+    def __init__(self, torrent):
+        super().__init__()
+        self.setData(Qt.AccessibleTextRole, torrent.title)
+        self.setData(Qt.UserRole, torrent)
+        self.uploaded = torrent.uploaded
+
+    @cached_property
+    def upload_time(self):
+        return datetime.strptime(self.uploaded, "%b %d %Y, %H:%M")
+
+    def __lt__(self, other):
+        return self.rank < other.rank
+
+
 class Grid(QListWidget):
     def __init__(self, window):
         super().__init__()
@@ -95,6 +111,7 @@ class Grid(QListWidget):
         self.unchecked = {}
         self.pending = {}
         self.numbers = {}
+        self.tracker_order = []
 
     def set_layout(self, mode):
         self.covers.masonry = mode == "Masonry"
@@ -141,6 +158,7 @@ class Grid(QListWidget):
         self.unchecked.clear()
         self.pending.clear()
         self.numbers.clear()
+        self.tracker_order.clear()
         self.timer.stop()
 
     def populate(self, rows, *, prepend=False, offset=0):
@@ -148,9 +166,7 @@ class Grid(QListWidget):
         for row in rows:
             if row.number in self.numbers:
                 continue
-            item = QListWidgetItem()
-            item.setData(Qt.AccessibleTextRole, row.title)
-            item.setData(Qt.UserRole, row)
+            item = TorrentItem(row)
             if prepend:
                 self.insertItem(offset + len(added), item)
             else:
@@ -159,7 +175,30 @@ class Grid(QListWidget):
             self.numbers[row.number] = item
             if row.cover:
                 self.queue_cover(row.number, row.cover)
+        start = offset if prepend else len(self.tracker_order)
+        self.tracker_order[start:start] = [self.numbers[n] for n in added]
         return added
+
+    def sort_torrents(self, field, reverse):
+        items = self.tracker_order
+        if field == "size":
+            items = sorted(
+                items, key=lambda i: i.data(Qt.UserRole).size_mb, reverse=reverse
+            )
+        elif field == "title":
+            items = sorted(
+                items,
+                key=lambda i: i.data(Qt.UserRole).title.casefold(),
+                reverse=reverse,
+            )
+        elif field == "uploaded":
+            dated = [item for item in items if item.uploaded is not None]
+            dated.sort(key=lambda i: i.upload_time, reverse=reverse)
+            items = dated + [item for item in items if item.uploaded is None]
+        for rank, item in enumerate(items):
+            item.rank = rank
+        self.sortItems()
+        self.doItemsLayout()
 
     def queue_cover(self, number, url):
         self.pending[number] = url
@@ -455,12 +494,26 @@ class TorrentGrid(Browser):
         self.title_filter.textChanged.connect(self.filter_titles)
         self.size_filter = SizeFilter()
         self.size_filter.changed.connect(self.filter_rows)
+        self.sort_order = QComboBox()
+        self.sort_order.setAccessibleName("Sort torrents")
+        self.sort_order.setToolTip(
+            "Sort loaded torrents. Missing upload dates appear last."
+        )
+        self.sort_order.addItem("Tracker order", ("tracker", False))
+        self.sort_order.addItem("Size · Largest first", ("size", True))
+        self.sort_order.addItem("Size · Smallest first", ("size", False))
+        self.sort_order.addItem("Title · A–Z", ("title", False))
+        self.sort_order.addItem("Title · Z–A", ("title", True))
+        self.sort_order.addItem("Uploaded · Newest first", ("uploaded", True))
+        self.sort_order.addItem("Uploaded · Oldest first", ("uploaded", False))
+        self.sort_order.currentIndexChanged.connect(self.sort_rows)
         results = QWidget()
         layout = QVBoxLayout(results)
         layout.setContentsMargins(0, 0, 0, 0)
         filters = QHBoxLayout()
         filters.addWidget(self.title_filter, 1)
         filters.addWidget(self.size_filter)
+        filters.addWidget(self.sort_order)
         layout.addLayout(filters)
         layout.addWidget(self.view, 1)
         splitter = QSplitter()
@@ -521,8 +574,13 @@ class TorrentGrid(Browser):
         ):
             for number in added:
                 self.filter_item(number)
+        if self.sort_order.currentIndex():
+            self.sort_rows()
         if self.isVisible():
             self.index_timer.start()
+
+    def sort_rows(self):
+        self.view.sort_torrents(*self.sort_order.currentData())
 
     def filter_titles(self, text):
         self.title_query = text.strip().casefold()
@@ -660,15 +718,29 @@ class TorrentGrid(Browser):
             self.window.torrents.refresh()
 
     def apply_details(self, rows):
-        self.tags.add_many((number, names) for number, names, cover in rows)
-        for number, names, cover in rows:
+        self.tags.add_many((number, names) for number, names, cover, uploaded in rows)
+        for number, names, cover, uploaded in rows:
             item = self.view.numbers[number]
+            if item.uploaded is None:
+                item.uploaded = uploaded
             if cover and not item.data(Qt.UserRole).cover and item.icon().isNull():
                 self.view.queue_cover(number, cover)
 
     def advance_index(self, result):
         data, cached = result
-        self.apply_details([(data.number, data.properties["Tags"], data.cover)])
+        needs_date = self.view.numbers[data.number].uploaded is None
+        self.apply_details(
+            [
+                (
+                    data.number,
+                    data.properties["Tags"],
+                    data.cover,
+                    data.properties.get("Uploaded"),
+                )
+            ]
+        )
         self.filter_item(data.number)
+        if needs_date and self.sort_order.currentData()[0] == "uploaded":
+            self.sort_rows()
         self.index_position += 1
         return 1 if cached else 1000
