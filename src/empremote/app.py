@@ -1,10 +1,12 @@
 import sys
 from functools import partial
+from hashlib import sha256
 from importlib.metadata import distribution, version
 
 import qt_themes
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -490,14 +492,50 @@ class Window(QMainWindow):
         self.open_tab(self.tabs.currentIndex())
 
 
+def start_instance():
+    path = cache_path().with_suffix(".lock")
+    name = f"{APP}-{sha256(str(path).encode()).hexdigest()[:24]}"
+    # Serialize launches until the first process is listening for restore requests.
+    startup = QLockFile(str(path.with_suffix(".startup.lock")))
+    if not startup.lock():
+        sys.exit(startup.error().value)
+    lock = QLockFile(str(path))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        if lock.error() != QLockFile.LockError.LockFailedError:
+            sys.exit(lock.error().value)
+        socket = QLocalSocket()
+        socket.connectToServer(name)
+        if not socket.waitForConnected():
+            sys.exit(socket.errorString())
+        sys.exit(0)
+
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    if not server.listen(name):
+        sys.exit(server.errorString())
+    startup.unlock()
+    return lock, server
+
+
 def main():
     if sys.platform == "win32":
         from ctypes import windll
 
         windll.shell32.SetCurrentProcessExplicitAppUserModelID("EmpRemote.Desktop")
     app = QApplication(sys.argv)
+    lock, server = start_instance()
     icon = distribution("empremote").locate_file("empremote/EmpRemote.ico")
     app.setWindowIcon(QIcon(str(icon)))
     window = Window()
+
+    def restore():
+        server.nextPendingConnection().deleteLater()
+        window.restore_from_tray()
+
+    server.newConnection.connect(restore)
     window.show()
-    sys.exit(app.exec())
+    result = app.exec()
+    server.close()
+    lock.unlock()
+    sys.exit(result)

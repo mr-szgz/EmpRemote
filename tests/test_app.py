@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from unittest.mock import Mock
@@ -363,6 +365,41 @@ def tray_window(qtbot, monkeypatch, tmp_path):
     window.show()
     qtbot.waitUntil(lambda: not window.activity.active)
     return window
+
+
+def test_second_launch_restores_tray_window(tray_window, qtbot, monkeypatch, qapp):
+    def run():
+        tray_window.showMaximized()
+        tray_window.showMinimized()
+        qtbot.waitUntil(tray_window.isHidden)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sys
+from pathlib import Path
+from empremote import app
+app.cache_path = lambda: Path(sys.argv[1])
+app.Window = lambda: sys.exit(2)
+app.main()
+""",
+                str(app.cache_path()),
+            ],
+            check=True,
+            timeout=15,
+        )
+        qtbot.waitUntil(tray_window.isVisible)
+        assert tray_window.isMaximized() and not tray_window.isMinimized()
+        tray_window.tray.hide.assert_called_once()
+        return 0
+
+    monkeypatch.setattr(app, "QApplication", lambda args: qapp)
+    monkeypatch.setattr(app, "Window", lambda: tray_window)
+    monkeypatch.setattr(qapp, "exec", run)
+    with pytest.raises(SystemExit) as result:
+        app.main()
+    assert result.value.code == 0
 
 
 def test_minimize_to_tray(tray_window, monkeypatch):
