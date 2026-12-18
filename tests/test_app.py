@@ -85,14 +85,16 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
     assert page.download.isEnabled()
-    assert page.cleanup.isEnabled()
+    assert page.footer.itemAt(page.footer.count() - 1).widget() is page.bulk_remove
+    assert page.bulk_remove.isEnabled()
+    assert "all pages" in page.bulk_remove.toolTip()
     newest = tracker.Torrent("Newest", "2 GiB", "1", "0", "/get", "", 125)
     page.scanned(replace(data, rows=[newest, *data.rows]))
     assert page.count_label.text() == "3 bookmarks"
     assert [x.number for x in page.selected()] == [123, 124]
     window.host.setCurrentText("https://other.invalid")
     assert page.view.count() == 0
-    assert not page.cleanup.isEnabled()
+    assert not page.bulk_remove.isEnabled()
 
 
 def test_actions(monkeypatch, tmp_path):

@@ -1,11 +1,21 @@
 from functools import partial
-from itertools import islice
+from itertools import islice, pairwise
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
+    QObject,
+    QPoint,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -20,6 +30,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from . import tracker
@@ -88,6 +99,22 @@ class Grid(QListWidget):
     def set_layout(self, mode):
         self.covers.masonry = mode == "Masonry"
         self.doItemsLayout()
+
+    def set_select_mode(self, enabled):
+        self.setSelectionMode(
+            QListWidget.MultiSelection if enabled else QListWidget.ExtendedSelection
+        )
+
+    def invert_selection(self):
+        visible = QItemSelection()
+        model = self.model()
+        start = 0
+        for row in range(self.count() + 1):
+            if row == self.count() or self.isRowHidden(row):
+                if start < row:
+                    visible.select(model.index(start, 0), model.index(row - 1, 0))
+                start = row + 1
+        self.selectionModel().select(visible, QItemSelectionModel.Toggle)
 
     def doItemsLayout(self):
         gap = 6
@@ -322,6 +349,76 @@ class Browser(QWidget):
             self.window.statusBar().showMessage("No results", 4000)
 
 
+class SizeFilter(QPushButton):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__("All sizes")
+        self.setAccessibleName("Torrent size")
+        self.setToolTip("Select one or more total torrent sizes")
+        menu = QMenu(self)
+        self.setMenu(menu)
+        menu.addAction("All sizes", self.clear)
+        menu.addAction("25 GB and up", self.select_large)
+        menu.addSeparator()
+
+        # Keep the menu open while individual ranges are checked.
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(panel)
+        menu.addAction(action)
+        self.checks = {}
+        self.selected = []
+        limits_gb = (1, 5, 10, 25, 50, 100, 250, 500)
+        ranges = [
+            ("Under 500 MB", 0, 500),
+            ("500 MB to <1 GB", 500, 1000),
+            *(
+                (f"{lo} to <{hi} GB", lo * 1000, hi * 1000)
+                for lo, hi in pairwise(limits_gb)
+            ),
+            ("500 GB to <1 TB", 500_000, 1_000_000),
+            ("1 TB and up", 1_000_000, float("inf")),
+        ]
+        for label, lower, upper in ranges:
+            check = QCheckBox(label)
+            check.clicked.connect(self.update_selection)
+            layout.addWidget(check)
+            self.checks[lower, upper] = check
+        self.large_ranges = [bounds for bounds in self.checks if bounds[0] >= 25_000]
+
+    def clear(self):
+        for check in self.checks.values():
+            check.setChecked(False)
+        self.update_selection()
+
+    def select_large(self):
+        for bounds, check in self.checks.items():
+            check.setChecked(bounds in self.large_ranges)
+        self.update_selection()
+
+    def update_selection(self):
+        self.selected = [
+            bounds for bounds, check in self.checks.items() if check.isChecked()
+        ]
+        if not self.selected or len(self.selected) == len(self.checks):
+            label = "All sizes"
+        elif len(self.selected) == 1:
+            label = self.checks[self.selected[0]].text()
+        elif self.selected == self.large_ranges:
+            label = "25 GB and up"
+        else:
+            label = f"{len(self.selected)} size ranges"
+        self.setText(label)
+        self.changed.emit()
+
+    def matches(self, torrent):
+        return not self.selected or any(
+            lo <= torrent.size_mb < hi for lo, hi in self.selected
+        )
+
+
 class TorrentGrid(Browser):
     index_title = "Index torrent details"
 
@@ -333,6 +430,13 @@ class TorrentGrid(Browser):
         self.layout_mode.addItems(["Grid", "Masonry"])
         self.layout_mode.currentTextChanged.connect(self.view.set_layout)
         self.row.addWidget(self.layout_mode)
+        self.select_mode = QCheckBox("Select")
+        self.select_mode.setToolTip("Click each torrent to select or deselect it.")
+        self.select_mode.toggled.connect(self.view.set_select_mode)
+        self.row.addWidget(self.select_mode)
+        button(self.row, "Select All", self.view.selectAll)
+        button(self.row, "Select None", self.view.clearSelection)
+        button(self.row, "Invert Selection", self.view.invert_selection)
         self.favourites = QMenu(self.view)
         for label, action in (
             ("Add to Favourites", "add"),
@@ -349,10 +453,15 @@ class TorrentGrid(Browser):
         )
         self.title_query = ""
         self.title_filter.textChanged.connect(self.filter_titles)
+        self.size_filter = SizeFilter()
+        self.size_filter.changed.connect(self.filter_rows)
         results = QWidget()
         layout = QVBoxLayout(results)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.title_filter)
+        filters = QHBoxLayout()
+        filters.addWidget(self.title_filter, 1)
+        filters.addWidget(self.size_filter)
+        layout.addLayout(filters)
         layout.addWidget(self.view, 1)
         splitter = QSplitter()
         splitter.addWidget(results)
@@ -384,6 +493,7 @@ class TorrentGrid(Browser):
         self.view.clear_rows()
         self.update_fetch_button()
         self.title_filter.clear()
+        self.size_filter.clear()
         self.tags.reset()
         self.listing = None
 
@@ -403,7 +513,12 @@ class TorrentGrid(Browser):
         self.apply_details(cached)
         if index_missing:
             self.index_numbers.extend(n for n in added if n not in self.tags.indexed)
-        if self.title_query or self.tags.included or self.tags.excluded:
+        if (
+            self.title_query
+            or self.size_filter.selected
+            or self.tags.included
+            or self.tags.excluded
+        ):
             for number in added:
                 self.filter_item(number)
         if self.isVisible():
@@ -415,12 +530,12 @@ class TorrentGrid(Browser):
 
     def filter_item(self, number):
         item = self.view.numbers[number]
-        hidden = not self.tags.matches(number)
-        if self.title_query:
-            hidden = (
-                hidden
-                or self.title_query not in item.data(Qt.UserRole).title.casefold()
-            )
+        torrent = item.data(Qt.UserRole)
+        hidden = (
+            not self.tags.matches(number)
+            or not self.size_filter.matches(torrent)
+            or self.title_query not in torrent.title.casefold()
+        )
         if hidden and item.isSelected():
             item.setSelected(False)
         item.setHidden(hidden)

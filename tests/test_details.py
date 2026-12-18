@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QTabBar
+from PySide6.QtWidgets import QPushButton, QTabBar
 
 from empremote import app, details, status, tracker
 
@@ -345,6 +345,82 @@ def cache_tags(window, number, tags):
         number, str(number), SITE + "/cover", {"Tags": tags}, [], "", []
     )
     window.cache.store_details(window.site(), number, asdict(data))
+
+
+def test_grid_selection_with_filter(window):
+    page = window.pages[0]
+    page.render(grid_listing(window, [11, 20, 31]))
+    page.title_filter.setText("1")
+    buttons = {b.text(): b for b in page.findChildren(QPushButton)}
+    page.select_mode.click()
+    page.view.numbers[11].setSelected(True)
+    buttons["Invert Selection"].click()
+    assert [row.number for row in page.selected()] == [31]
+    buttons["Select All"].click()
+    assert {row.number for row in page.selected()} == {11, 31}
+    buttons["Select None"].click()
+    assert not page.selected()
+
+
+def test_grid_size_filter(window, qtbot):
+    page = window.pages[0]
+    sizes = [
+        "499.9 MB",
+        "500 MB",
+        "500 MiB",
+        "1,024 MiB",
+        "4.99 GB",
+        "5 GB",
+        "10 GB",
+        "25 GB",
+        "50 GB",
+        "100 GB",
+        "250 GB",
+        "500 GB",
+        "0.95 TiB",
+        "1 TB",
+        "2.5 TiB",
+    ]
+    listing = grid_listing(window, range(1, len(sizes) + 1))
+    for row, size in zip(listing.rows, sizes, strict=True):
+        row.size = size
+    page.render(listing)
+    page.view.selectAll()
+
+    def visible():
+        return {n for n, item in page.view.numbers.items() if not item.isHidden()}
+
+    groups = [{1}, {2, 3}, {4, 5}, {6}, {7}, {8}, {9}, {10}, {11}, {12}, {13, 14, 15}]
+    sizes_button = page.size_filter
+    for check, expected in zip(sizes_button.checks.values(), groups, strict=True):
+        sizes_button.clear()
+        check.click()
+        assert visible() == expected
+    assert not page.download.isEnabled()
+    page.add_rows(grid_listing(window, [16]).rows, prepend=True)
+    assert visible() == {13, 14, 15}
+    menu = sizes_button.menu()
+    menu.popup(sizes_button.mapToGlobal(sizes_button.rect().bottomLeft()))
+    qtbot.waitUntil(menu.isVisible)
+    small = sizes_button.checks[1000, 5000]
+    qtbot.mouseClick(small, Qt.LeftButton)
+    assert menu.isVisible()
+    assert visible() == {4, 5, 13, 14, 15, 16}
+    assert sizes_button.text() == "2 size ranges"
+    menu.close()
+    actions = {action.text(): action for action in menu.actions()}
+    actions["25 GB and up"].trigger()
+    assert sizes_button.text() == "25 GB and up"
+    assert visible() == set(range(8, 16))
+    actions["All sizes"].trigger()
+    assert visible() == set(range(1, 17))
+    small.click()
+    assert visible() == {4, 5, 16}
+    page.title_filter.setText("16")
+    assert visible() == {16}
+    page.render(listing)
+    assert sizes_button.text() == "All sizes"
+    assert visible() == set(range(1, len(sizes) + 1))
 
 
 def test_grid_title_filter(window):

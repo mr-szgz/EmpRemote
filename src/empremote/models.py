@@ -1,4 +1,6 @@
+import re
 from dataclasses import dataclass
+from functools import cached_property
 
 
 @dataclass
@@ -10,6 +12,13 @@ class Torrent:
     download: str | None
     cover: str | None
     number: int
+
+    @cached_property
+    def size_mb(self):
+        amount, unit = re.fullmatch(r"([\d,.]+)\s*(\w+)", self.size).groups()
+        base = 1024 if "i" in unit else 1000
+        exponent = ("B", "KB", "MB", "GB", "TB").index(unit.replace("i", ""))
+        return float(amount.replace(",", "")) * base**exponent / 1_000_000
 
 
 @dataclass
