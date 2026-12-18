@@ -1,8 +1,9 @@
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import tracker
-from .details import index_detail
+from .details import IndexSession, index_detail, lookup
 from .images import image
 from .jobs import Job
 from .tags import Tags
@@ -77,17 +78,16 @@ class Grid(QListWidget):
         self.setItemDelegate(self.covers)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.cache = window.cache
-        self.loader = Job(self, window.activity, background=True)
-        self.timer = QTimer(self, singleShot=True, interval=180)
-        self.timer.timeout.connect(self.load_visible)
-        self.verticalScrollBar().valueChanged.connect(lambda: self.timer.start())
+        self.loader = TorrentBatch(self, window.activity)
+        self.timer = QTimer(self, singleShot=True)
+        self.timer.timeout.connect(self.show_cached)
+        self.unchecked = {}
         self.pending = {}
         self.numbers = {}
 
     def set_layout(self, mode):
         self.covers.masonry = mode == "Masonry"
         self.doItemsLayout()
-        self.timer.start()
 
     def doItemsLayout(self):
         gap = 6
@@ -107,22 +107,16 @@ class Grid(QListWidget):
         self.resizeContents(width, max(0, max(heights) - gap))
         self.updateGeometries()
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.timer.start()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if not self.timer.isActive():
-            self.timer.start()
-
     def clear_rows(self):
+        if self.loader.isActive():
+            self.loader.cancel_sequence()
         self.clear()
-        self.pending = {}
+        self.unchecked.clear()
+        self.pending.clear()
         self.numbers.clear()
         self.timer.stop()
 
-    def populate(self, rows, *, prepend=False):
+    def populate(self, rows, *, prepend=False, offset=0):
         added = []
         for row in rows:
             if row.number in self.numbers:
@@ -131,79 +125,127 @@ class Grid(QListWidget):
             item.setData(Qt.AccessibleTextRole, row.title)
             item.setData(Qt.UserRole, row)
             if prepend:
-                self.insertItem(len(added), item)
+                self.insertItem(offset + len(added), item)
             else:
                 self.addItem(item)
             added.append(row.number)
             self.numbers[row.number] = item
             if row.cover:
-                self.pending[row.number] = row.cover
-        self.timer.start()
+                self.queue_cover(row.number, row.cover)
         return added
 
-    def load_visible(self):
-        if self.loader.isActive():
-            self.timer.start()
-            return
-        if not self.isVisible() or not self.pending:
-            return
-        rect = self.viewport().rect()
-        visible = {
-            number: url
-            for number, url in self.pending.items()
-            if self.in_view(number, rect)
-        }
-        if not visible:
-            return
-        cached = self.cache.thumbnails(visible.values())
-        self.visible_queue = []
-        for number, url in visible.items():
+    def queue_cover(self, number, url):
+        self.pending[number] = url
+        self.unchecked[number] = url
+        self.timer.start()
+
+    def show_cached(self):
+        batch = dict(islice(self.unchecked.items(), 64))
+        cached = self.cache.thumbnails(batch.values())
+        for number, url in batch.items():
+            del self.unchecked[number]
             if url in cached:
                 self.set_cover(number, cached[url])
-                del self.pending[number]
-            else:
-                self.visible_queue.append(number)
-        self.visible_total = len(self.visible_queue)
-        self.load_next_cover()
-
-    def in_view(self, number, rect):
-        item = self.numbers[number]
-        return not item.isHidden() and self.visualItemRect(item).intersects(rect)
+        if self.unchecked:
+            self.timer.start()
 
     def set_cover(self, number, data):
         pixmap = QPixmap()
         pixmap.loadFromData(data)
+        if pixmap.width() > 416:
+            pixmap = pixmap.scaledToWidth(416, Qt.SmoothTransformation)
         self.numbers[number].setIcon(QIcon(pixmap))
+        self.pending.pop(number, None)
         if self.covers.masonry:
             self.scheduleDelayedItemsLayout()
-            self.timer.start()
 
-    def load_next_cover(self):
-        if not self.visible_queue or not self.isVisible():
-            return
-        number = self.visible_queue.pop()
-        if not self.in_view(number, self.viewport().rect()):
-            self.timer.start()
-            return
-        self.loader.start(
-            "Visible covers",
-            partial(
-                image,
-                self.cache,
-                self.pending.pop(number),
-                number,
-                self.visible_total - len(self.visible_queue) - 1,
-                self.visible_total,
-            ),
-            partial(self.display, self.pending, number),
+
+def fetch_cover(cache, site, number, url, done, total, *, report):
+    if not url:
+
+        def progress(message, current=0, steps=0):
+            report(f"Torrent {number} - {message}", done, total)
+
+        url = lookup(cache, site, number, False, report=progress).cover
+        if not url:
+            report(f"No cover for torrent {number}", done + 1, total)
+            return number, None
+    data, _ = image(cache, url, number, done, total, report=report)
+    return number, data
+
+
+class TorrentBatch(QObject):
+    finished = Signal()
+
+    def __init__(self, parent, activity):
+        super().__init__(parent)
+        self.activity = activity
+        self.workers = set()
+
+    def isActive(self):
+        return bool(self.workers)
+
+    def cancel_sequence(self):
+        self.cancelled = True
+        for worker in tuple(self.workers):
+            worker.cancel_sequence()
+
+    def start(self, title, pool, threads, items, operation, receive):
+        self.done = 0
+        self.error = None
+        self.cancelled = False
+        self.total = len(items)
+        self.activity.begin(self, title, True, pool=pool)
+        count = min(self.total, threads)
+        self.activity.update_task(self, f"Started {count} workers", 0, self.total)
+        for index in range(count):
+            worker = TorrentWorker(self, pool, items[index::count], operation, receive)
+            self.workers.add(worker)
+            worker.finished.connect(self.worker_finished)
+            worker.run(f"{title} · Worker {index + 1}")
+
+    def processed(self, number):
+        self.done += 1
+        self.activity.update_task(
+            self, f"Processed torrent {number}", self.done, self.total
         )
 
-    def display(self, page, number, result):
-        if page is self.pending:
-            self.set_cover(number, result[0])
-            self.load_next_cover()
-        else:
-            self.timer.start()
+    def worker_finished(self):
+        worker = self.sender()
+        self.error = self.error or worker.error
+        self.workers.remove(worker)
+        worker.deleteLater()
+        if not self.workers:
+            self.activity.finish(self, self.error, cancelled=self.cancelled)
+            self.finished.emit()
+
+
+class TorrentWorker(Job):
+    def __init__(self, batch, pool, items, operation, receive):
+        super().__init__(batch, batch.activity, background=True, pool=pool)
+        self.batch = batch
+        self.operation = operation
+        self.apply_result = receive
+        self.items = items
+        self.position = 0
+
+    def run(self, title):
+        self.start(title, self.next_item(), None, advance=self.advance_item)
+        self.activity.update_task(
+            self, f"Torrent {self.items[0][0]}", 0, len(self.items)
+        )
+
+    def next_item(self):
+        return partial(
+            self.operation, *self.items[self.position], self.position, len(self.items)
+        )
+
+    def advance_item(self, result):
+        delay = self.apply_result(result)
+        self.batch.processed(self.items[self.position][0])
+        self.position += 1
+        if self.position < len(self.items):
+            return self.next_item(), delay
 
 
 class Browser(QWidget):
@@ -322,8 +364,11 @@ class TorrentGrid(Browser):
         self.body.addLayout(self.footer)
         self.download = button(self.footer, "Download…", self.save)
         self.download.setEnabled(False)
+        self.fetch_button = button(self.footer, "Fetch Images", self.fetch_images)
+        self.view.loader.finished.connect(self.update_fetch_button)
+        self.update_fetch_button()
         self.footer.addStretch()
-        self.index_job = Job(self, window.activity, background=True)
+        self.index_job = TorrentBatch(self, window.activity)
         self.index_timer = QTimer(self, singleShot=True, interval=250)
         self.index_timer.timeout.connect(self.start_index)
         self.index_job.finished.connect(self.index_finished)
@@ -337,6 +382,7 @@ class TorrentGrid(Browser):
         if self.index_job.isActive():
             self.index_job.cancel_sequence()
         self.view.clear_rows()
+        self.update_fetch_button()
         self.title_filter.clear()
         self.tags.reset()
         self.listing = None
@@ -348,8 +394,9 @@ class TorrentGrid(Browser):
     def show_rows(self, listing):
         self.add_rows(listing.rows)
 
-    def add_rows(self, rows, *, prepend=False, index_missing=True):
-        added = self.view.populate(rows, prepend=prepend)
+    def add_rows(self, rows, *, prepend=False, offset=0, index_missing=True):
+        added = self.view.populate(rows, prepend=prepend, offset=offset)
+        self.update_fetch_button()
         if not added:
             return
         cached = self.window.cache.grid_details(self.window.site(), added)
@@ -381,7 +428,42 @@ class TorrentGrid(Browser):
     def filter_rows(self):
         for number in self.view.numbers:
             self.filter_item(number)
-        self.view.timer.start()
+
+    def update_fetch_button(self):
+        self.fetch_button.setEnabled(
+            self.toolbar.isEnabledTo(self)
+            and self.view.count() > 0
+            and not self.view.loader.isActive()
+        )
+
+    def fetch_images(self):
+        items = []
+        for i in range(self.view.count()):
+            item = self.view.item(i)
+            if item.icon().isNull():
+                number = self.item_id(item)
+                items.append((number, self.view.pending.get(number)))
+        self.window.activity.write(
+            f"[Fetch Images] Queued {len(items):,} of {self.view.count():,} torrents"
+        )
+        if items:
+            activity = self.window.activity
+            self.view.loader.start(
+                "Fetch Images",
+                activity.image_pool,
+                activity.image_pool_size,
+                items,
+                partial(fetch_cover, self.window.cache, self.window.site()),
+                self.display_image,
+            )
+            self.update_fetch_button()
+
+    def display_image(self, result):
+        number, data = result
+        if data is not None:
+            self.view.unchecked.pop(number, None)
+            self.view.set_cover(number, data)
+        return 0
 
     def open_item(self, item):
         self.window.open_torrent(self.item_id(item))
@@ -436,49 +518,42 @@ class TorrentGrid(Browser):
             )
 
     def start_index(self):
-        if (
-            self.index_position < len(self.index_numbers)
-            and not self.index_job.isActive()
-        ):
-            self.index_site = self.window.site()
+        if self.index_numbers and not self.index_job.isActive():
+            activity = self.window.activity
+            numbers, self.index_numbers = self.index_numbers, []
             self.index_job.start(
                 self.index_title,
-                self.next_detail(),
-                self.indexed,
-                advance=self.advance_index,
+                activity.index_pool,
+                activity.index_pool_size,
+                [(n,) for n in numbers],
+                partial(
+                    index_detail,
+                    self.window.cache,
+                    self.window.site(),
+                    IndexSession().open,
+                ),
+                self.advance_index,
             )
 
     def index_finished(self):
-        if self.index_job.cancelled and self.isVisible() and self.listing:
+        if self.index_numbers and self.isVisible():
             self.index_timer.start()
-
-    def next_detail(self):
-        return partial(
-            index_detail,
-            self.window.cache,
-            self.index_site,
-            self.index_numbers[self.index_position],
-            self.index_position,
-            len(self.index_numbers),
-        )
+        if (
+            not self.index_job.cancelled
+            and self.window.tabs.currentWidget() is self.window.torrents
+        ):
+            self.window.torrents.refresh()
 
     def apply_details(self, rows):
         self.tags.add_many((number, names) for number, names, cover in rows)
         for number, names, cover in rows:
             item = self.view.numbers[number]
-            if cover and not item.data(Qt.UserRole).cover:
-                self.view.pending[number] = cover
+            if cover and not item.data(Qt.UserRole).cover and item.icon().isNull():
+                self.view.queue_cover(number, cover)
 
     def advance_index(self, result):
         data, cached = result
         self.apply_details([(data.number, data.properties["Tags"], data.cover)])
         self.filter_item(data.number)
-        if not self.view.timer.isActive():
-            self.view.timer.start()
         self.index_position += 1
-        if self.index_position < len(self.index_numbers):
-            return self.next_detail(), 1 if cached else 1000
-
-    def indexed(self, result):
-        if self.window.tabs.currentWidget() is self.window.torrents:
-            self.window.torrents.refresh()
+        return 1 if cached else 1000

@@ -4,7 +4,7 @@ from hashlib import sha256
 from importlib.metadata import distribution, version
 
 import qt_themes
-from PySide6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -121,6 +121,7 @@ class Search(TorrentGrid):
 
 
 class Bookmarks(TorrentGrid):
+    page_received = Signal(list)
     kind = "Bookmarks"
     index_title = "Index bookmark details"
 
@@ -128,7 +129,7 @@ class Bookmarks(TorrentGrid):
         super().__init__(window)
         row = self.row
         self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.clicked.connect(self.refresh)
+        self.refresh_button.clicked.connect(lambda: self.refresh(index_missing=False))
         self.footer.insertWidget(1, self.refresh_button)
         self.cleanup = QPushButton("Cleanup")
         row.addWidget(self.cleanup)
@@ -138,7 +139,9 @@ class Bookmarks(TorrentGrid):
         self.count_label = QLabel()
         row.addWidget(self.count_label)
         self.pages_job = Job(self.toolbar, window.activity)
+        self.page_received.connect(self.show_batch)
         self.pages_job.finished.connect(lambda: self.refresh_button.setEnabled(True))
+        self.pages_job.finished.connect(self.update_fetch_button)
         self.pages_job.finished.connect(lambda: window.connection.setEnabled(True))
         self.reset()
 
@@ -157,26 +160,51 @@ class Bookmarks(TorrentGrid):
                 f"[Bookmarks] Restored {self.view.count():,} bookmarks from DuckDB"
             )
 
-    def scanned(self, listing):
+    def show_batch(self, rows):
         if self.listing is None:
+            self.listing = tracker.Listing(
+                self.window.site() + tracker.BOOKMARKS, [], {}, {}
+            )
+        self.add_rows(
+            rows, prepend=True, offset=self.streamed, index_missing=self.index_scan
+        )
+        self.streamed += len(rows)
+        self.update_count()
+
+    def scanned(self, listing, streamed=0, index_missing=True):
+        if self.listing is None and not streamed and index_missing:
             self.render(listing)
             return
-        added = len(listing.rows) - len(self.listing.rows)
-        if added < 0 or listing.rows[added:] != self.listing.rows:
+        previous = self.listing.rows if self.listing else []
+        added = len(listing.rows) - len(previous)
+        if added < streamed or listing.rows[added:] != previous:
             self.render(listing)
             return
         self.listing = listing
-        if added:
-            self.add_rows(listing.rows[:added], prepend=True)
+        if added > streamed:
+            self.add_rows(
+                listing.rows[streamed:added],
+                prepend=True,
+                offset=streamed,
+                index_missing=index_missing,
+            )
         self.update_count()
 
-    def refresh(self):
+    def refresh(self, *, index_missing=True):
+        self.index_scan = index_missing
+        self.streamed = 0
         self.refresh_button.setEnabled(False)
+        self.fetch_button.setEnabled(False)
         self.window.connection.setEnabled(False)
         self.pages_job.start(
             "Scan bookmarks",
-            partial(tracker.scan_bookmarks, self.window.site(), self.window.cache),
-            self.scanned,
+            partial(
+                tracker.scan_bookmarks,
+                self.window.site(),
+                self.window.cache,
+                self.page_received.emit,
+            ),
+            lambda listing: self.scanned(listing, self.streamed, self.index_scan),
         )
 
     def show_cleanup(self):
@@ -246,7 +274,10 @@ class Window(QMainWindow):
             min(890, self.screen().availableGeometry().height() - 80),
         )
         self.activity = Activity(
-            self, self.settings.value("workerThreads", 1, type=int)
+            self,
+            self.settings.value("workerThreads", 1, type=int),
+            self.settings.value("imageThreads", 4, type=int),
+            self.settings.value("indexThreads", 1, type=int),
         )
         self.addDockWidget(Qt.BottomDockWidgetArea, self.activity)
         self.resizeDocks([self.activity], [160], Qt.Vertical)
@@ -432,8 +463,6 @@ class Window(QMainWindow):
         self.tabs.removeTab(self.tabs.indexOf(tab))
         if isinstance(tab, TorrentGrid):
             tab.reset()
-            if tab.view.loader.isActive():
-                tab.view.loader.cancel_sequence()
         if tab is not self.preferences:
             self.dispose_tab(tab)
 

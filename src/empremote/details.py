@@ -1,11 +1,14 @@
 import re
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from threading import Lock
 from time import sleep
 from urllib.parse import parse_qs, urljoin, urlsplit
+from weakref import WeakValueDictionary
 
 from bs4 import BeautifulSoup
 from markdownify import markdownify
+from playwright.sync_api import sync_playwright
 
 from .browser import SITE
 from .tracker import session
@@ -88,12 +91,31 @@ def parse_details(page, url, number, tags):
     )
 
 
-def get_torrent(value, site=SITE, *, report=print):
+class IndexSession:
+    """Share only the signed-in storage state across a batch's worker threads."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.state = None
+
+    @contextmanager
+    def open(self):
+        with self.lock:
+            if self.state is None:
+                with session() as client:
+                    self.state = client.storage_state()
+        with sync_playwright() as playwright:
+            request = playwright.request.new_context(storage_state=self.state)
+            yield request
+            request.dispose()
+
+
+def get_torrent(value, site=SITE, *, report=print, open_session=session):
     """Read the tracker group identified by a numeric ID or a torrents.php?id= URL."""
     number = torrent_id(value)
     url = f"{site}/torrents.php?id={number}"
-    report("Opening Chrome profile")
-    with session() as client:
+    report("Opening tracker session")
+    with open_session() as client:
         report(f"GET torrents.php ID {number}", 1, 4)
         response = client.get(url, fail_on_status_code=True)
         page = BeautifulSoup(response.body(), "html.parser")
@@ -117,30 +139,32 @@ def get_torrent(value, site=SITE, *, report=print):
         return details
 
 
-_lookup_lock = Lock()
+_lookups = WeakValueDictionary()
+_lookups_lock = Lock()
 
 
 def lookup(cache, site, number, refresh, *, report):
-    with _lookup_lock:
-        return read_details(cache, site, number, refresh, report=report)[0]
+    return read_details(cache, site, number, refresh, session, report=report)[0]
 
 
-def read_details(cache, site, number, refresh, *, report):
-    if not refresh:
-        data = cache.details(site, number)
-        if data is not None:
-            report(f"DuckDB hit for torrent {number}", 1, 1)
-            return Details(**data), True
-    details = get_torrent(number, site, report=report)
-    cache.store_details(site, number, asdict(details))
-    return details, False
+def read_details(cache, site, number, refresh, open_session, *, report):
+    with _lookups_lock:
+        lock = _lookups.setdefault((site, number), Lock())
+    with lock:
+        if not refresh:
+            data = cache.details(site, number)
+            if data is not None:
+                report(f"DuckDB hit for torrent {number}", 1, 1)
+                return Details(**data), True
+        details = get_torrent(number, site, report=report, open_session=open_session)
+        cache.store_details(site, number, asdict(details))
+        return details, False
 
 
-def index_detail(cache, site, number, index, total, *, report):
+def index_detail(cache, site, open_session, number, index, total, *, report):
     def progress(message, done=0, steps=0):
         report(f"Torrent {number} - {message}", index, total, step=(done, steps))
 
-    with _lookup_lock:
-        result = read_details(cache, site, number, False, report=progress)
+    result = read_details(cache, site, number, False, open_session, report=progress)
     report(f"Indexed torrent {number}", index + 1, total)
     return result

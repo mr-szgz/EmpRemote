@@ -7,11 +7,12 @@ class Job(QTimer):
     progress = Signal(int, int)
     finished = Signal()
 
-    def __init__(self, controls, activity, *, background=False):
+    def __init__(self, controls, activity, *, background=False, pool=None):
         super().__init__(controls)
         self.background = background
         self.controls = controls
         self.activity = activity
+        self.pool = pool
         self.events = SimpleQueue()
         self.timeout.connect(self.poll)
 
@@ -21,7 +22,7 @@ class Job(QTimer):
     def start(self, name, operation, receive, *, advance=None):
         if not self.background:
             self.controls.setEnabled(False)
-        self.activity.begin(self, name, self.background)
+        self.activity.begin(self, name, self.background, pool=self.pool)
         self.receive = receive
         self.advance = advance
         self.cancelled = False
@@ -34,13 +35,15 @@ class Job(QTimer):
 
     def finish(self, error=None):
         self.stop()
+        self.error = error
         if not self.background:
             self.controls.setEnabled(True)
         self.activity.finish(self, error, cancelled=self.cancelled and error is None)
         self.finished.emit()
 
     def submit(self, operation):
-        self.future = self.activity.pool.submit(operation, report=self.report)
+        pool = self.activity.pool if self.pool is None else self.pool
+        self.future = pool.submit(operation, report=self.report)
         super().start(60)
 
     def poll(self):
@@ -69,5 +72,5 @@ class Job(QTimer):
                 return
         self.finish(future.exception())
         result = future.result()
-        if not self.cancelled:
+        if not self.cancelled and self.receive is not None:
             self.receive(result)

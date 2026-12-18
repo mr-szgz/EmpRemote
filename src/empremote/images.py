@@ -2,12 +2,16 @@ from threading import Lock
 from time import sleep
 from urllib.parse import urlsplit
 from urllib.request import urlopen
+from weakref import WeakValueDictionary
 
-_download = Lock()
+_downloads = WeakValueDictionary()
+_downloads_lock = Lock()
 
 
 def image(cache, url, number, done, total, *, report):
-    with _download:
+    with _downloads_lock:
+        lock = _downloads.setdefault(url, Lock())
+    with lock:
         return read_image(cache, url, number, done, total, report)
 
 

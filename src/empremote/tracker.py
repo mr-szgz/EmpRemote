@@ -153,13 +153,13 @@ def cached_bookmarks(site, cache):
     )
 
 
-def scan_bookmarks(site, cache, *, report):
+def scan_bookmarks(site, cache, publish, *, report):
     report("Opening Chrome profile")
     with session() as client:
-        return scan_pages(client, site, cache, report)
+        return scan_pages(client, site, cache, report, publish=publish)
 
 
-def scan_pages(client, site, cache, report, *, rebuild=False):
+def scan_pages(client, site, cache, report, *, rebuild=False, publish=None):
     url = site + BOOKMARKS
     current = total = 0
     new = {}
@@ -174,13 +174,18 @@ def scan_pages(client, site, cache, report, *, rebuild=False):
         if "Last >>" in listing.pages:
             total = int(parse_qs(urlsplit(listing.pages["Last >>"]).query)["page"][0])
         reached_cache = False
+        batch = []
         for row in listing.rows:
             if row.number in known:
                 reached_cache = True
                 break
-            new[row.number] = row
+            if row.number not in new:
+                new[row.number] = row
+                batch.append(row)
         if reached_cache or "Next >" not in listing.pages:
             break
+        if publish and batch:
+            publish(batch)
         report(
             f"Found {len(known) + len(new):,} unique bookmarks",
             current,

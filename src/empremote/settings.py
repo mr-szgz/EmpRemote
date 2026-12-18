@@ -30,7 +30,15 @@ class Settings(QWidget):
         workers = QFormLayout()
         self.threads = QSpinBox(minimum=1, maximum=32)
         self.threads.setMaximumWidth(145)
-        workers.addRow("Worker threads", self.threads)
+        workers.addRow("General worker threads", self.threads)
+        self.image_threads = QSpinBox(minimum=1, maximum=32)
+        self.image_threads.setMaximumWidth(145)
+        workers.addRow("Fetch Images worker threads", self.image_threads)
+        self.image_threads.valueChanged.connect(self.changed)
+        self.index_threads = QSpinBox(minimum=1, maximum=32)
+        self.index_threads.setMaximumWidth(145)
+        workers.addRow("Torrent detail indexing threads", self.index_threads)
+        self.index_threads.valueChanged.connect(self.changed)
         layout.addLayout(workers)
         self.threads.valueChanged.connect(self.changed)
         group = QGroupBox("Caches")
@@ -112,6 +120,8 @@ class Settings(QWidget):
         return (
             self.age.value() != self.cache.minutes
             or self.threads.value() != self.host.activity.threads
+            or self.image_threads.value() != self.host.activity.image_threads
+            or self.index_threads.value() != self.host.activity.index_threads
         )
 
     def changed(self):
@@ -121,6 +131,8 @@ class Settings(QWidget):
 
     def reset(self):
         self.threads.setValue(self.host.activity.threads)
+        self.image_threads.setValue(self.host.activity.image_threads)
+        self.index_threads.setValue(self.host.activity.index_threads)
         self.age.setValue(self.cache.minutes)
         self.changed()
 
@@ -130,6 +142,12 @@ class Settings(QWidget):
         if self.threads.value() != self.host.activity.threads:
             self.host.activity.configure_threads(self.threads.value())
             self.host.settings.setValue("workerThreads", self.threads.value())
+        if self.image_threads.value() != self.host.activity.image_threads:
+            self.host.activity.configure_image_threads(self.image_threads.value())
+            self.host.settings.setValue("imageThreads", self.image_threads.value())
+        if self.index_threads.value() != self.host.activity.index_threads:
+            self.host.activity.configure_index_threads(self.index_threads.value())
+            self.host.settings.setValue("indexThreads", self.index_threads.value())
         self.host.settings.sync()
         self.changed()
         self.host.activity.write("Saved application settings")

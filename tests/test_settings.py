@@ -37,6 +37,21 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     tab.threads.setValue(2)
     tab.save_button.click()
     assert w.activity.pool_size == w.settings.value("workerThreads", type=int) == 2
+    assert tab.image_threads.value() == w.activity.image_pool_size == 4
+    tab.image_threads.setValue(6)
+    tab.reset_button.click()
+    assert tab.image_threads.value() == 4
+    tab.image_threads.setValue(3)
+    tab.save_button.click()
+    assert w.activity.image_pool_size == w.settings.value("imageThreads", type=int) == 3
+    assert w.activity.pool_size == 2
+    tab.index_threads.setValue(5)
+    tab.reset_button.click()
+    assert tab.index_threads.value() == 1
+    tab.index_threads.setValue(6)
+    tab.save_button.click()
+    assert w.activity.index_pool_size == w.settings.value("indexThreads", type=int) == 6
+    assert (w.activity.pool_size, w.activity.image_pool_size) == (2, 3)
     tab.age.setValue(120)
     assert tab.save_button.isEnabled()
     tab.reset_button.click()

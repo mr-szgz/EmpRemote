@@ -150,7 +150,7 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
             url, rows, pages, {}, tracker.urlsplit(site).hostname + "/1"
         ), number
 
-    def get_torrent(number, host, *, report):
+    def get_torrent(number, host, *, report, open_session):
         indexed.append(number)
         report("Reading properties", 2, 4)
         return details.Details(number, str(number), "", {"Tags": ""}, [], "", [])
@@ -174,6 +174,79 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
     assert indexed == [18, 19]
     assert {i for i, _ in window.cache.history(site)} == {17, 18, 19}
     assert "3 unique bookmarks  3/3" in window.activity.log.toPlainText()
+
+
+def test_parallel_detail_index(window, qtbot, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+
+    gates = {21: Event(), 22: Event()}
+    cookies = {}
+
+    class Tracker(BaseHTTPRequestHandler):
+        def do_GET(self):
+            number = details.torrent_id(self.path)
+            cookies[number] = self.headers["Cookie"]
+            gates[number].wait(15)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(PAGE)
+
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'[{"name":"parallel"}]')
+
+    profile = Mock()
+    profile.storage_state.return_value = {
+        "cookies": [
+            {
+                "name": "session",
+                "value": "fixture",
+                "domain": "127.0.0.1",
+                "path": "/",
+                "expires": -1,
+                "httpOnly": True,
+                "secure": False,
+                "sameSite": "Lax",
+            }
+        ],
+        "origins": [],
+    }
+    monkeypatch.setattr(details, "session", lambda: nullcontext(profile))
+    monkeypatch.setattr(details, "sleep", Mock())
+    dock = window.activity
+    with ThreadingHTTPServer(("127.0.0.1", 0), Tracker) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        window.host.setCurrentText(f"http://127.0.0.1:{server.server_port}")
+        window.preferences.index_threads.setValue(2)
+        window.preferences.save()
+        page = window.pages[2]
+        window.tabs.setCurrentWidget(page)
+        page.render(grid_listing(window, [21, 22]))
+        qtbot.waitUntil(lambda: len(cookies) == 2, timeout=10000)
+        assert cookies == {21: "session=fixture", 22: "session=fixture"}
+        profile.storage_state.assert_called_once()
+        assert dock.progress.maximum() == 2
+        for i in (1, 2):
+            assert any(
+                bar.isVisible()
+                and f"Index torrent details · Worker {i}" in bar.format()
+                for bar in dock.bars
+            )
+        window.preferences.index_threads.setValue(3)
+        window.preferences.save()
+        assert dock.index_pool_size == 2
+        gates[22].set()
+        qtbot.waitUntil(lambda: page.index_position == 1, timeout=5000)
+        assert page.tags.index["parallel"] == {22}
+        assert dock.progress.value() == 1
+        gates[21].set()
+        qtbot.waitUntil(lambda: not page.index_job.isActive(), timeout=5000)
+        server.shutdown()
+    assert page.tags.index["parallel"] == {21, 22}
+    assert dock.index_pool_size == 3
+    assert (dock.pool_size, dock.image_pool_size) == (1, 4)
 
 
 def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
@@ -352,7 +425,7 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
     started = Event()
     release = Event()
 
-    def fetch(number, site, *, report):
+    def fetch(number, site, *, report, open_session):
         started.set()
         release.wait(timeout=3)
         return details.Details(
@@ -458,3 +531,167 @@ def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not search.view.pending)
     assert all(not search.view.item(i).icon().isNull() for i in range(2))
     download.assert_not_called()
+
+
+def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[0]
+    page.render(grid_listing(window, [17]))
+    window.tabs.setCurrentWidget(page)
+    page.view.setFixedSize(210, 130)
+    next_page = Event()
+    download = Event()
+    account = tracker.urlsplit(window.site()).hostname + "/1"
+    window.cache.store_bookmarks(account, page.listing.rows)
+
+    def read_page(client, url, kind, report):
+        if "page=2" in url:
+            next_page.wait(3)
+            ids, pages, number = [19, 20], {}, 2
+        else:
+            ids, pages, number = [18, 19], {"Next >": "?page=2"}, 1
+        rows = grid_listing(window, ids).rows
+        for row in rows:
+            row.cover = SITE + f"/{row.number}"
+        return tracker.Listing(url, rows, pages, {}, account), number
+
+    data = b"P6\n1 1\n255\nabc"
+
+    def open_image(url, timeout):
+        download.wait(3)
+        return nullcontext(Mock(status=200, read=lambda: data))
+
+    request = Mock(side_effect=open_image)
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(tracker, "session", nullcontext)
+    monkeypatch.setattr(tracker, "read_page", read_page)
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    page.refresh_button.click()
+    qtbot.waitUntil(lambda: page.view.count() == 3)
+    assert not page.fetch_button.isEnabled()
+    next_page.set()
+    qtbot.waitUntil(lambda: page.fetch_button.isEnabled())
+    assert page.footer.itemAt(2).widget() is page.fetch_button
+    assert [page.item_id(page.view.item(i)) for i in range(4)] == [18, 19, 20, 17]
+    assert not page.index_numbers
+    qtbot.waitUntil(lambda: not page.view.numbers[17].icon().isNull())
+    request.assert_not_called()
+    page.title_filter.setText("18")
+    page.fetch_button.click()
+    qtbot.waitUntil(lambda: window.activity.progress.maximum() == 3)
+    assert not page.fetch_button.isEnabled()
+    download.set()
+    qtbot.waitUntil(lambda: page.fetch_button.isEnabled())
+    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+    assert window.cache.thumbnail(SITE + "/20") == data
+    assert "[Fetch Images] Queued 3 of 4" in window.activity.log.toPlainText()
+    page.fetch_button.click()
+    assert not page.view.loader.isActive()
+    assert request.call_count == 3
+
+
+def test_fetch_images_resolves_missing_cover_urls(window, qtbot, monkeypatch):
+    page = window.pages[0]
+    page.listing = grid_listing(window, [18, 19])
+    page.add_rows(page.listing.rows, index_missing=False)
+    window.tabs.setCurrentWidget(page)
+
+    def get_torrent(number, site, *, report, open_session):
+        cover = SITE + "/cover" if number == 19 else None
+        return details.Details(number, str(number), cover, {"Tags": ""}, [], "", [])
+
+    monkeypatch.setattr(details, "get_torrent", get_torrent)
+    page.fetch_button.click()
+    window.tabs.setCurrentWidget(window.status_page)
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    assert "No cover for torrent 18" in window.activity.log.toPlainText()
+    assert not page.view.numbers[19].icon().isNull()
+
+
+def test_parallel_image_workers(window, qtbot, monkeypatch):
+    from threading import Event, get_ident
+
+    from empremote import images
+    from empremote.jobs import Job
+
+    dock = window.activity
+    page = window.pages[0]
+    page.listing = grid_listing(window, range(20, 24))
+    for row in page.listing.rows:
+        row.cover = SITE + f"/{row.number}"
+    page.add_rows(page.listing.rows, index_missing=False)
+    window.tabs.setCurrentWidget(page)
+    window.preferences.image_threads.setValue(2)
+    window.preferences.save()
+    general = Job(window, dock, background=True)
+    release_general = Event()
+    general.start("Busy", lambda report: release_general.wait(5), Mock())
+    gates = [Event(), Event()]
+    started = {}
+
+    def open_image(url, timeout):
+        number = int(url.rsplit("/", 1)[1])
+        started[number] = get_ident()
+        gates[number % 2].wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    monkeypatch.setattr(images, "urlopen", open_image)
+    monkeypatch.setattr(images, "sleep", Mock())
+    page.fetch_button.click()
+    qtbot.waitUntil(lambda: len(started) == 2)
+    assert len(set(started.values())) == 2
+    assert general.future.running()
+    overall, first, second = dock.bars[1:4]
+    assert overall.maximum() == 4
+    assert "Worker 1" in first.format() and "Worker 2" in second.format()
+    assert first.maximum() == second.maximum() == 2
+    window.preferences.image_threads.setValue(3)
+    window.preferences.save()
+    assert dock.image_pool_size == 2
+    gates[0].set()
+    qtbot.waitUntil(lambda: overall.value() == 2)
+    assert not page.view.numbers[22].icon().isNull()
+    assert page.view.numbers[21].icon().isNull()
+    gates[1].set()
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+    assert dock.image_pool_size == 3 and dock.pool_size == 1
+    assert general.future.running()
+    release_general.set()
+    qtbot.waitUntil(lambda: not dock.active)
+
+
+def test_parallel_fetch_reset_and_shared_cover(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[0]
+    listing = grid_listing(window, [20, 21])
+    for row in listing.rows:
+        row.cover = SITE + "/shared"
+    page.listing = listing
+    page.add_rows(listing.rows, index_missing=False)
+    window.tabs.setCurrentWidget(page)
+    release = Event()
+
+    def open_image(url, timeout):
+        release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    request = Mock(side_effect=open_image)
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    page.fetch_button.click()
+    qtbot.waitUntil(lambda: request.called)
+    page.reset()
+    page.add_rows(grid_listing(window, [20]).rows, index_missing=False)
+    release.set()
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    request.assert_called_once()
+    assert page.view.item(0).icon().isNull()
+    assert "[Fetch Images] Cancelled" in window.activity.log.toPlainText()
