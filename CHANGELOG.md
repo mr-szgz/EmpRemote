@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
+### Added
+
+- Added a size filter to every torrent grid. Select multiple ranges or choose “25 GB and up” alongside title and tag filters.
+- Added click-to-select mode, Select All, Select None, and Invert Selection to torrent grids.
+
+### Changed
+
+- Renamed Cleanup to Bulk remove bookmarks and moved it to the footer. The confirmation now names the account and explains that removal includes hidden and unselected matches across all pages.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added
