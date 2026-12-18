@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 import qt_themes
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QStyle,
+    QSystemTrayIcon,
     QTabBar,
     QTabWidget,
     QToolButton,
@@ -469,6 +470,13 @@ class Window(QMainWindow):
         super().__init__()
         self.settings = QSettings(APP, APP)
         self.setWindowTitle(APP)
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip(APP)
+        tray_menu = QMenu(self)
+        tray_menu.addAction(f"Show {APP}", self.restore_from_tray)
+        tray_menu.addAction("Quit", self.quit_from_tray)
+        self.tray.setContextMenu(tray_menu)
+        self.tray.activated.connect(self.tray_activated)
         self.resize(
             min(1420, self.screen().availableGeometry().width() - 40),
             min(890, self.screen().availableGeometry().height() - 80),
@@ -554,10 +562,40 @@ class Window(QMainWindow):
         self.tabs.currentChanged.connect(self.open_tab)
         self.open_tab(self.tabs.currentIndex())
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self, self.minimize_to_tray)
+
+    def minimize_to_tray(self):
+        if (
+            self.isVisible()
+            and self.isMinimized()
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            self.tray.show()
+            self.hide()
+
+    def tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.restore_from_tray()
+
+    def restore_from_tray(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.tray.hide()
+
+    def quit_from_tray(self):
+        if self.close():
+            QApplication.quit()
+
     def closeEvent(self, event):
         if not self.preferences.can_close():
             event.ignore()
             return
+        self.tray.hide()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("layout", self.saveState())
         self.settings.setValue("searchMode", self.pages[2].field.currentIndex())

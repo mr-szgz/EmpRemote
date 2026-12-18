@@ -2,7 +2,8 @@ from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QEvent, QSettings, Qt
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from empremote import app, status, tracker
 
@@ -281,8 +282,76 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
     restored.db.close()
 
 
+@pytest.fixture
+def tray_window(qtbot, monkeypatch, tmp_path):
+    settings = QSettings(str(tmp_path / "tray.ini"), QSettings.IniFormat)
+    monkeypatch.setattr(app, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    window = app.Window()
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window.tray, "show", Mock())
+    monkeypatch.setattr(window.tray, "hide", Mock())
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    window.show()
+    qtbot.waitUntil(lambda: not window.activity.active)
+    return window
+
+
+def test_minimize_to_tray(tray_window, monkeypatch):
+    window = tray_window
+    monkeypatch.setattr(QApplication, "quit", Mock())
+    show, quit_action = window.tray.contextMenu().actions()
+    assert [show.text(), quit_action.text()] == ["Show EmpRemote", "Quit"]
+
+    def minimize():
+        window.showMinimized()
+        QApplication.sendPostedEvents(window, QEvent.Type.MetaCall)
+        assert window.isHidden()
+
+    window.showMaximized()
+    minimize()
+    window.tray.show.assert_called_once()
+    assert not window.settings.contains("geometry")
+    window.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+    assert window.isVisible() and window.isMaximized() and not window.isMinimized()
+    window.tray.hide.assert_called_once()
+    window.showNormal()
+    minimize()
+    show.trigger()
+    assert window.isVisible() and not window.isMinimized() and not window.isMaximized()
+    minimize()
+    monkeypatch.setattr(window.preferences, "can_close", Mock(return_value=False))
+    quit_action.trigger()
+    QApplication.quit.assert_not_called()
+    assert window.tray.hide.call_count == 2
+    assert not window.settings.contains("geometry")
+    window.preferences.can_close.return_value = True
+    quit_action.trigger()
+    QApplication.quit.assert_called_once()
+    assert window.tray.hide.call_count == 3
+    assert window.settings.contains("geometry")
+
+
+def test_close_before_tray_minimize(tray_window):
+    tray_window.showMinimized()
+    tray_window.close()
+    QApplication.sendPostedEvents(tray_window, QEvent.Type.MetaCall)
+    tray_window.tray.show.assert_not_called()
+    assert tray_window.settings.contains("geometry")
+
+
+def test_minimize_without_system_tray(tray_window, monkeypatch):
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
+    tray_window.showMinimized()
+    QApplication.sendPostedEvents(tray_window, QEvent.Type.MetaCall)
+    tray_window.tray.show.assert_not_called()
+    assert tray_window.isMinimized() and not tray_window.isHidden()
+
+
 def test_window_restore(qtbot, monkeypatch, tmp_path):
-    from PySide6.QtCore import Qt
     from PySide6.QtGui import QAction
 
     monkeypatch.setattr(

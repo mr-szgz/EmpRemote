@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added the EmpRemote logo to the app window, Windows taskbar, installer, shortcuts, and installed apps list.
+- Added minimize-to-tray support with a click to restore EmpRemote and a tray menu to show or quit the app.
 
 ### Changed
 
