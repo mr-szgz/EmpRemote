@@ -20,6 +20,9 @@ build-backend = "hatchling.build"
 [project.gui-scripts]
 empremote = "empremote.app:main"
 
+[tool.hatch.build.targets.wheel.force-include]
+"assets/EmpRemote.ico" = "empremote/EmpRemote.ico"
+
 [dependency-groups]
 dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.9"]
 

@@ -298,9 +298,10 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     first.show()
     qtbot.waitUntil(lambda: not first.activity.active)
     assert any(
-        action.text() == "Dracula" and action.isChecked()
+        action.text() == "Github Dark" and action.isChecked()
         for action in first.findChildren(QAction)
     )
+    next(a for a in first.findChildren(QAction) if a.text() == "Dracula").trigger()
     first.resize(760, 520)
     first.addDockWidget(Qt.TopDockWidgetArea, first.activity)
     first.tabs.setCurrentIndex(3)
@@ -310,6 +311,10 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     qtbot.addWidget(second)
     second.show()
     qtbot.waitUntil(lambda: not second.activity.active)
+    assert any(
+        action.text() == "Dracula" and action.isChecked()
+        for action in second.findChildren(QAction)
+    )
     assert second.tabs.currentIndex() == 3
     assert second.pages[2].field.currentIndex() == 1
     assert second.dockWidgetArea(second.activity) == Qt.TopDockWidgetArea

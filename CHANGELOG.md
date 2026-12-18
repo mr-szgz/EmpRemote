@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added the EmpRemote logo to the app window, Windows taskbar, installer, shortcuts, and installed apps list.
+
+### Changed
+
+- Changed the default theme from Dracula to GitHub Dark while preserving saved theme choices.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added

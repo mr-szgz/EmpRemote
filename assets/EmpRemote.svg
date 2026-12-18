@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 440">
+<defs><linearGradient id="b" x1="0" y1="0" x2="0.8" y2="1"><stop stop-color="#3089ff"/><stop offset="1" stop-color="#0755bd"/></linearGradient></defs>
+<ellipse cx="195" cy="242" rx="180" ry="183" fill="url(#b)" stroke="#06101e" stroke-width="28"/>
+<path fill="#fafbfc" fill-rule="evenodd" d="M280 253H177L171 296Q169 319 187 319Q202 319 206 296L210 278H279L275 301Q265 375 187 375Q93 375 99 294L112 207Q124 121 207 121Q294 121 286 204ZM184 214H217L222 184Q225 166 210 166Q194 166 191 185Z"/>
+<g fill="none" stroke-linecap="round"><path d="M284 43C347 38 410 96 416 157M290 85C331 81 371 119 373 157M291 127C308 128 326 143 329 157" stroke="#06101e" stroke-width="52"/><path d="M284 43C347 38 410 96 416 157M290 85C331 81 371 119 373 157M291 127C308 128 326 143 329 157" stroke="#2783f5" stroke-width="25"/></g>
+</svg>

@@ -1,6 +1,6 @@
 import sys
 from functools import partial
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
@@ -492,7 +492,7 @@ class Window(QMainWindow):
             action.setCheckable(True)
             group.addAction(action)
             action.triggered.connect(partial(self.theme, name, theme))
-            if name == self.settings.value("theme", "dracula"):
+            if name == self.settings.value("theme", "github_dark"):
                 action.setChecked(True)
                 qt_themes.set_theme(theme)
         self.menuBar().addMenu("Help").addAction(
@@ -668,7 +668,13 @@ class Window(QMainWindow):
 
 
 def main():
+    if sys.platform == "win32":
+        from ctypes import windll
+
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID("EmpRemote.Desktop")
     app = QApplication(sys.argv)
+    icon = distribution("empremote").locate_file("empremote/EmpRemote.ico")
+    app.setWindowIcon(QIcon(str(icon)))
     window = Window()
     window.show()
     sys.exit(app.exec())
