@@ -335,6 +335,23 @@ def test_minimize_to_tray(tray_window, monkeypatch):
     assert window.settings.contains("geometry")
 
 
+def test_minimize_to_tray_setting(tray_window, qtbot):
+    view = next(a.menu() for a in tray_window.menuBar().actions() if a.text() == "View")
+    action = next(a for a in view.actions() if a.text() == "Minimize to Tray")
+    assert action.isCheckable() and action.isChecked()
+    action.trigger()
+    tray_window.showMinimized()
+    QApplication.sendPostedEvents(tray_window, QEvent.Type.MetaCall)
+    tray_window.tray.show.assert_not_called()
+    assert tray_window.isMinimized() and not tray_window.isHidden()
+    tray_window.close()
+
+    reopened = app.Window()
+    qtbot.addWidget(reopened)
+    assert not reopened.tray_action.isChecked()
+    qtbot.waitUntil(lambda: not reopened.activity.active)
+
+
 def test_close_before_tray_minimize(tray_window):
     tray_window.showMinimized()
     tray_window.close()

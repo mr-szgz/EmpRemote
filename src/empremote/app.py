@@ -537,6 +537,14 @@ class Window(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, self.details)
         self.resizeDocks([self.details], [342], Qt.Horizontal)
         view_menu.addAction(self.details.toggleViewAction())
+        self.tray_action = view_menu.addAction("Minimize to Tray")
+        self.tray_action.setCheckable(True)
+        self.tray_action.setChecked(
+            self.settings.value("minimizeToTray", True, type=bool)
+        )
+        self.tray_action.toggled.connect(
+            lambda checked: self.settings.setValue("minimizeToTray", checked)
+        )
         self.preferences = Settings(self)
         view_menu.addAction("Settings", self.open_settings)
         self.host.currentTextChanged.connect(self.reset)
@@ -571,6 +579,7 @@ class Window(QMainWindow):
         if (
             self.isVisible()
             and self.isMinimized()
+            and self.tray_action.isChecked()
             and QSystemTrayIcon.isSystemTrayAvailable()
         ):
             self.tray.show()
