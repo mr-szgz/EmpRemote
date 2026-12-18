@@ -90,14 +90,17 @@ class TorrentTab(QWidget):
         content.addWidget(self.files)
 
     def scan_links(self):
+        links = tuple(self.links)
         self.window.job.start(
             f"Scan links for {self.number}",
-            partial(scan_links, self.links),
-            self.scanned,
+            partial(scan_links, links),
+            partial(self.scanned, links),
         )
 
-    def scanned(self, urls):
-        self.window.cache.store_previews(self.links, urls)
+    def scanned(self, links, urls):
+        self.window.cache.store_previews(links, urls)
+        if links != tuple(self.links):
+            return
         self.gallery.populate(urls)
         if not urls:
             self.window.statusBar().showMessage("No supported images", 4000)

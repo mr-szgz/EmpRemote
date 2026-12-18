@@ -1,14 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
 from traceback import extract_tb
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
+    QApplication,
     QDockWidget,
     QPlainTextEdit,
     QProgressBar,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -24,30 +27,53 @@ class Task:
 
 
 class Activity(QDockWidget):
-    def __init__(self, window):
+    def __init__(self, window, threads=1):
         super().__init__("Activity", window)
         self.setObjectName("activity")
         self.status = window.statusBar()
         self.active = {}
+        self.threads = self.pool_size = threads
+        self.pool = ThreadPoolExecutor(max_workers=threads)
+        self.bars = []
         self.clock = QTimer(self, interval=1000)
         self.clock.timeout.connect(self.display)
         panel = QWidget()
         self.setWidget(panel)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(4, 0, 4, 4)
+        self.copy_button = QPushButton("Copy logs")
+        self.copy_button.clicked.connect(self.copy_logs)
+        layout.addWidget(self.copy_button, alignment=Qt.AlignRight)
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=5000)
         self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.log.verticalScrollBar().rangeChanged.connect(self.scroll_to_bottom)
         layout.addWidget(self.log)
         self.progress = QProgressBar()
         self.hide_progress = QTimer(self, singleShot=True, interval=950)
         self.hide_progress.timeout.connect(self.progress.hide)
         self.progress.hide()
         layout.addWidget(self.progress)
+        self.bars.append(self.progress)
+
+    def configure_threads(self, threads):
+        self.threads = threads
+        if not self.active:
+            self.pool.shutdown(wait=False)
+            self.pool = ThreadPoolExecutor(max_workers=threads)
+            self.pool_size = threads
+
+    def copy_logs(self):
+        QApplication.clipboard().setText(self.log.toPlainText())
+
+    def scroll_to_bottom(self):
+        scrollbar = self.log.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
 
     def write(self, text):
         stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         self.log.appendPlainText(f"{stamp}  {text}")
+        self.scroll_to_bottom()
 
     def begin(self, key, name, background=False):
         self.hide_progress.stop()
@@ -62,9 +88,11 @@ class Activity(QDockWidget):
         self.write(f"[{task.name}] {message}{count}")
         self.display()
 
-    def finish(self, key, error=None):
+    def finish(self, key, error=None, *, cancelled=False):
         task = self.active.pop(key)
         result = "Completed" if error is None else f"Failed ({type(error).__name__})"
+        if cancelled:
+            result = "Cancelled"
         self.write(f"[{task.name}] {result} in {monotonic() - task.start:.2f}s")
         if error is not None:
             for frame in extract_tb(error.__traceback__):
@@ -73,6 +101,8 @@ class Activity(QDockWidget):
             self.display()
         else:
             self.clock.stop()
+            if self.pool_size != self.threads:
+                self.configure_threads(self.threads)
             if task.total and task.done == task.total:
                 self.hide_progress.start()
             else:
@@ -83,10 +113,18 @@ class Activity(QDockWidget):
 
     def display(self):
         # Keep foreground operations visible while previous covers finish.
-        task = min(reversed(self.active.values()), key=lambda task: task.background)
+        tasks = sorted(self.active.values(), key=lambda item: item.background)
+        task = tasks[0]
         duration = int(monotonic() - task.start)
         self.status.showMessage(f"{task.name}  {duration // 60:02}:{duration % 60:02}")
-        self.progress.setRange(0, task.total)
-        self.progress.setValue(task.done)
-        self.progress.setFormat("%v / %m")
-        self.progress.show()
+        while len(self.bars) < len(tasks):
+            bar = QProgressBar()
+            self.widget().layout().addWidget(bar)
+            self.bars.append(bar)
+        for bar, item in zip(self.bars, tasks):
+            bar.setRange(0, item.total)
+            bar.setValue(item.done)
+            bar.setFormat(f"{item.name}   %v / %m")
+            bar.show()
+        for bar in self.bars[len(tasks) :]:
+            bar.hide()

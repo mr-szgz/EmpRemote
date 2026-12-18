@@ -36,6 +36,7 @@ from . import APP, tracker
 from .activity import Activity
 from .browser import SITE, login
 from .cache import Cache, cache_path
+from .details import index_detail
 from .images import image
 from .jobs import Job
 from .settings import Settings
@@ -69,6 +70,7 @@ class Grid(QListWidget):
         self.timer.timeout.connect(self.load_visible)
         self.verticalScrollBar().valueChanged.connect(lambda: self.timer.start())
         self.pending = {}
+        self.numbers = set()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -82,11 +84,11 @@ class Grid(QListWidget):
         if not append:
             self.clear()
             self.pending = {}
-        seen = {self.item(i).data(Qt.UserRole).number for i in range(self.count())}
+            self.numbers.clear()
         for row in rows:
-            if row.number in seen:
+            if row.number in self.numbers:
                 continue
-            seen.add(row.number)
+            self.numbers.add(row.number)
             item = QListWidgetItem(
                 f"{row.size}    ↑ {row.seeds}    ↓ {row.peers}\n{row.title}", self
             )
@@ -141,7 +143,10 @@ class Browser(QWidget):
         self.listing = None
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
-        layout.addLayout(row)
+        toolbar = QWidget()
+        toolbar.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(toolbar)
         if kind == "Search":
             self.field = QComboBox()
             self.field.addItem("Torrents", "searchtext")
@@ -183,6 +188,11 @@ class Browser(QWidget):
         row.addStretch()
         if kind == "Bookmarks":
             self.more = button(row, "Load more", self.load_more)
+            self.all = button(row, "Load All", self.load_all)
+            self.pages_job = Job(toolbar, window.activity)
+            self.pages_job.finished.connect(lambda: window.connection.setEnabled(True))
+            self.index_job = Job(self, window.activity, background=True)
+            self.index_job.finished.connect(self.update_load_all)
         else:
             self.previous = button(row, "Previous", lambda: self.go(self.current - 1))
             self.number = QSpinBox(minimum=1, maximum=999999, prefix="Page ")
@@ -196,8 +206,12 @@ class Browser(QWidget):
         self.view.clear()
         self.listing = None
         if self.kind == "Bookmarks":
+            if self.index_job.isActive():
+                self.index_job.cancel_sequence()
             self.cleanup.setEnabled(False)
             self.more.setEnabled(False)
+            self.all.setEnabled(False)
+            self.view.numbers.clear()
             self.view.pending = {}
         else:
             self.previous.setEnabled(False)
@@ -297,6 +311,86 @@ class Browser(QWidget):
             urljoin(self.listing.url, self.listing.pages["Next >"]), append=True
         )
 
+    def update_load_all(self):
+        self.all.setEnabled(
+            self.listing is not None
+            and not self.index_job.isActive()
+            and (self.view.count() > 0 or "Next >" in self.listing.pages)
+        )
+
+    def load_all(self):
+        if "Next >" not in self.listing.pages:
+            self.start_index()
+            return
+        self.last_page = 0
+        self.window.connection.setEnabled(False)
+        self.pages_job.start(
+            "Load all bookmarks",
+            self.next_page(),
+            self.start_index,
+            advance=self.append_page,
+        )
+
+    def next_page(self):
+        pages = self.listing.pages
+        if "Last >>" in pages:
+            self.last_page = int(
+                dict(parse_qsl(urlsplit(pages["Last >>"]).query))["page"]
+            )
+        return partial(
+            tracker.fetch_bookmark_page,
+            urljoin(self.listing.url, pages["Next >"]),
+            self.current,
+            self.last_page,
+            self.window.cache,
+        )
+
+    def append_page(self, listing):
+        self.render(listing, append=True)
+        more = "Next >" in listing.pages
+        self.window.activity.update_task(
+            self.pages_job,
+            f"Loaded page {self.current} - {self.view.count():,} unique bookmarks",
+            self.current,
+            self.last_page if more else self.current,
+        )
+        if more:
+            return self.next_page(), 1000
+
+    def start_index(self, listing=None):
+        if self.view.count():
+            self.index_site = self.window.site()
+            self.index_numbers = tuple(
+                self.item_id(self.view.item(i)) for i in range(self.view.count())
+            )
+            self.index_position = 0
+            self.all.setEnabled(False)
+            self.index_job.start(
+                "Index bookmark details",
+                self.next_detail(),
+                self.indexed,
+                advance=self.advance_index,
+            )
+
+    def next_detail(self):
+        return partial(
+            index_detail,
+            self.window.cache,
+            self.index_site,
+            self.index_numbers[self.index_position],
+            self.index_position,
+            len(self.index_numbers),
+        )
+
+    def advance_index(self, cached):
+        self.index_position += 1
+        if self.index_position < len(self.index_numbers):
+            return self.next_detail(), 1 if cached else 1000
+
+    def indexed(self, cached):
+        if self.window.tabs.currentWidget() is self.window.torrents:
+            self.window.torrents.refresh()
+
     def refresh(self):
         if self.listing and self.kind != "Bookmarks":
             self.request(self.listing.url)
@@ -342,8 +436,11 @@ class Browser(QWidget):
             self.next.setEnabled("Next >" in listing.pages)
             self.view.clear()
         if self.kind == "Bookmarks":
+            if not append and self.index_job.isActive():
+                self.index_job.cancel_sequence()
             self.view.populate(listing.rows, append)
             self.more.setEnabled("Next >" in listing.pages)
+            self.update_load_all()
             self.menu.clear()
             for label in listing.cleanup:
                 self.menu.addAction(label, partial(self.clean, label))
@@ -376,7 +473,9 @@ class Window(QMainWindow):
             min(1420, self.screen().availableGeometry().width() - 40),
             min(890, self.screen().availableGeometry().height() - 80),
         )
-        self.activity = Activity(self)
+        self.activity = Activity(
+            self, self.settings.value("workerThreads", 1, type=int)
+        )
         self.addDockWidget(Qt.BottomDockWidgetArea, self.activity)
         self.resizeDocks([self.activity], [160], Qt.Vertical)
         view_menu = self.menuBar().addMenu("View")
@@ -403,7 +502,10 @@ class Window(QMainWindow):
         self.setCentralWidget(panel)
         layout = QVBoxLayout(panel)
         row = QHBoxLayout()
-        layout.addLayout(row)
+        self.connection = QWidget()
+        self.connection.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.connection)
         row.addWidget(QLabel("Tracker"))
         self.host = QComboBox(editable=True)
         self.host.addItems([SITE, "https://www.emparadise.rs"])

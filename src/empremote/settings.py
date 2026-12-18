@@ -33,6 +33,12 @@ class Settings(QWidget):
         font.setPointSizeF(font.pointSizeF() * 1.3)
         title.setFont(font)
         layout.addWidget(title)
+        workers = QFormLayout()
+        self.threads = QSpinBox(minimum=1, maximum=32)
+        self.threads.setMaximumWidth(145)
+        workers.addRow("Worker threads (applies when jobs are idle)", self.threads)
+        layout.addLayout(workers)
+        self.threads.valueChanged.connect(self.changed)
         group = QGroupBox("Caches")
         layout.addWidget(group)
         form = QVBoxLayout(group)
@@ -108,24 +114,34 @@ class Settings(QWidget):
         ):
             self.job.start("Clear cache", partial(self.cache.clear, table), self.render)
 
+    def dirty(self):
+        return (
+            self.age.value() != self.cache.minutes
+            or self.threads.value() != self.host.activity.threads
+        )
+
     def changed(self):
-        dirty = self.age.value() != self.cache.minutes
+        dirty = self.dirty()
         self.save_button.setEnabled(dirty)
         self.reset_button.setEnabled(dirty)
 
     def reset(self):
+        self.threads.setValue(self.host.activity.threads)
         self.age.setValue(self.cache.minutes)
         self.changed()
 
     def save(self):
         self.cache.minutes = self.age.value()
         self.host.settings.setValue("cacheMinutes", self.cache.minutes)
+        if self.threads.value() != self.host.activity.threads:
+            self.host.activity.configure_threads(self.threads.value())
+            self.host.settings.setValue("workerThreads", self.threads.value())
         self.host.settings.sync()
         self.changed()
         self.host.activity.write("Saved application settings")
 
     def can_close(self):
-        if self.age.value() == self.cache.minutes:
+        if not self.dirty():
             return True
         choice = QMessageBox.question(
             self.host,

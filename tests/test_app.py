@@ -30,6 +30,18 @@ def listing(client, cache):
     return tracker.load(client, url, "Bookmarks", Mock(), cache)
 
 
+def test_previously_grabbed_bookmark():
+    client = Mock()
+    url = SITE + "/bookmarks.php?page=2"
+    client.get.return_value.url = url
+    client.get.return_value.body.return_value = HTML.replace(
+        b"Download Torrent", b"Previously Grabbed Torrent File"
+    ).replace(b"?page=2", b"?page=3")
+    page = tracker.load(client, url, "Bookmarks", Mock(), Mock())
+    assert page.rows[0].download == "/torrents.php?action=download&id=123"
+    assert page.pages["Next >"] == "/bookmarks.php?page=3"
+
+
 def test_grid(qtbot, monkeypatch, tmp_path):
     monkeypatch.setattr(
         status,
@@ -184,6 +196,32 @@ def test_bookmark_activity(qtbot, monkeypatch, tmp_path):
     assert dock.isVisible()
 
 
+def test_activity_copy_and_follow(qtbot, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote import activity
+
+    clipboard = Mock()
+    monkeypatch.setattr(activity, "QApplication", Mock(clipboard=lambda: clipboard))
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dock = activity.Activity(window)
+    window.addDockWidget(Qt.BottomDockWidgetArea, dock)
+    for i in range(100):
+        dock.write(f"Entry {i}")
+    window.show()
+    bar = dock.log.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.value() == bar.maximum() > 0)
+    bar.setValue(0)
+    dock.write("Latest entry")
+    assert bar.value() == bar.maximum()
+    assert dock.copy_button.geometry().right() == dock.log.geometry().right()
+    assert dock.copy_button.geometry().bottom() < dock.log.geometry().top()
+    dock.copy_button.click()
+    clipboard.setText.assert_called_once_with(dock.log.toPlainText())
+
+
 def test_overlapping_activity(qtbot):
     from PySide6.QtWidgets import QMainWindow
 
@@ -196,7 +234,10 @@ def test_overlapping_activity(qtbot):
     dock.begin(2, "Visible covers", True)
     dock.update_task(2, "Reading", 2, 8)
     assert dock.progress.maximum() == 0
+    assert dock.bars[1].value() == 2
+    assert "Visible covers" in dock.bars[1].format()
     dock.finish(1)
+    assert dock.bars[1].isHidden()
     assert dock.progress.value() == 2
     dock.finish(2, TimeoutError("sensitive URL"))
     assert "TimeoutError" in dock.log.toPlainText()

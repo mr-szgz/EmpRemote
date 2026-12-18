@@ -7,14 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-18
+
 ### Added
 
 - Added a Qt desktop app with tracker selection, Chrome sign-in, service status, subscribed collages, and torrent and tag searches.
 - Added a bookmark grid with incremental loading, multi-selection, torrent downloads, and server-side removal and cleanup.
+- Added Load All to append remaining bookmark pages and index torrent details in the background.
 - Added torrent lookup by ID or URL, a details dock with cover art and properties, and closable tabs for descriptions and file lists.
 - Added gallery-dl scanning for links in torrent descriptions and a preview gallery in each torrent tab.
-- Added a timestamped Activity log, progress bar, and elapsed time in the status bar.
+- Added a timestamped Activity log with automatic scrolling, a Copy logs button, separate progress bars for concurrent tasks, and elapsed time in the status bar.
 - Added a DuckDB cache for bookmarks, collages, torrent details, images, and downloaded torrent files.
 - Added draggable tabs, saved window and dock layouts, and theme selection with Dracula as the default.
 - Added a Settings tab with cache usage, individual and combined cache clearing, and editable cache lifetime.
+- Added a shared worker limit in Settings that defaults to one thread.
 - Added mise tasks, a Windows installer, and checksum-verified updates.
+
+### Fixed
+
+- Fixed bookmark loading stopping at previously downloaded torrents.

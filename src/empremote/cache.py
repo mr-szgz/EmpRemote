@@ -1,5 +1,6 @@
 import json
 from hashlib import sha256
+from threading import Lock
 
 import duckdb
 from platformdirs import user_cache_path
@@ -31,6 +32,7 @@ CACHES = {
 
 class Cache:
     def __init__(self, path, minutes=60):
+        self.write_lock = Lock()
         self.minutes = minutes
         self.db = duckdb.connect(str(path))
         self.db.execute("""
@@ -63,7 +65,7 @@ class Cache:
                 return row[0]
 
     def store_thumbnail(self, url, data):
-        with self.db.cursor() as db:
+        with self.write_lock, self.db.cursor() as db:
             db.execute(
                 "INSERT OR REPLACE INTO thumbnails VALUES (?,?)", [key(url), data]
             )
@@ -77,13 +79,13 @@ class Cache:
                 return row[0]
 
     def store_torrent(self, url, data):
-        with self.db.cursor() as db:
+        with self.write_lock, self.db.cursor() as db:
             db.execute(
                 "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [key(url), data]
             )
 
     def store_page(self, account, kind, page, rows, *, invalidate=False):
-        with self.db.cursor() as db:
+        with self.write_lock, self.db.cursor() as db:
             db.begin()
             if kind == "Collages":
                 db.execute(
@@ -141,7 +143,7 @@ class Cache:
                 return json.loads(row[0])
 
     def store_details(self, site, number, data):
-        with self.db.cursor() as db:
+        with self.write_lock, self.db.cursor() as db:
             db.execute(
                 "INSERT OR REPLACE INTO details VALUES (?,?,?,now())",
                 [site, number, json.dumps(data)],
@@ -155,7 +157,7 @@ class Cache:
             ).fetchall()
 
     def store_previews(self, links, urls):
-        with self.db.cursor() as db:
+        with self.write_lock, self.db.cursor() as db:
             db.execute(
                 "INSERT OR REPLACE INTO previews VALUES (?,?,now())",
                 [key(json.dumps(links)), urls],
@@ -187,7 +189,7 @@ class Cache:
 
     def clear(self, table, *, report):
         tables = list(CACHES) if table is None else [table]
-        with self.db.cursor() as db:
+        with self.write_lock, self.db.cursor() as db:
             db.begin()
             for index, name in enumerate(tables, 1):
                 label = CACHES[name][0]

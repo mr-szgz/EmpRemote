@@ -200,5 +200,4 @@ class UpdateDialog(QDialog):
 
     def done(self, result):
         if not self.job.isActive():
-            self.job.worker.shutdown()
             super().done(result)

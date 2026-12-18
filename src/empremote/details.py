@@ -1,5 +1,6 @@
 import re
 from dataclasses import asdict, dataclass
+from threading import Lock
 from time import sleep
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -115,12 +116,30 @@ def get_torrent(value, site=SITE, *, report=print):
         return details
 
 
+_lookup_lock = Lock()
+
+
 def lookup(cache, site, number, refresh, *, report):
+    with _lookup_lock:
+        return read_details(cache, site, number, refresh, report=report)[0]
+
+
+def read_details(cache, site, number, refresh, *, report):
     if not refresh:
         data = cache.details(site, number)
         if data is not None:
             report(f"DuckDB hit for torrent {number}", 1, 1)
-            return Details(**data)
+            return Details(**data), True
     details = get_torrent(number, site, report=report)
     cache.store_details(site, number, asdict(details))
-    return details
+    return details, False
+
+
+def index_detail(cache, site, number, index, total, *, report):
+    def progress(message, done=0, steps=0):
+        report(f"Torrent {number} - {message}", index, total)
+
+    with _lookup_lock:
+        _, cached = read_details(cache, site, number, False, report=progress)
+    report(f"Indexed torrent {number}", index + 1, total)
+    return cached

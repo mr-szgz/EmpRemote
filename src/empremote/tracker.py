@@ -69,7 +69,7 @@ def bookmarks(page):
                 card.select_one(".torrent__size").get_text(strip=True),
                 card.select_one(".seeders").get_text(strip=True),
                 card.select_one(".leechers").get_text(strip=True),
-                card.select_one('a[title="Download Torrent"]')["href"],
+                card.select_one('a[href^="/torrents.php?action=download&"]')["href"],
                 cover,
                 json.loads(
                     card.select_one('[data-action="unbookmark"]')[
@@ -151,6 +151,13 @@ def fetch(url, kind, *, report, cache):
     report("Opening Chrome profile")
     with session() as client:
         return load(client, url, kind, report, cache)
+
+
+def fetch_bookmark_page(url, current, total, cache, *, report):
+    def progress(message, done=0, steps=0):
+        report(message, current, total)
+
+    return fetch(url, "Bookmarks", report=progress, cache=cache)
 
 
 def batch(client, listing, items, folder, report, cache):

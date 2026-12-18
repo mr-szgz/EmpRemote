@@ -111,6 +111,81 @@ def test_lookup_tabs(window, qtbot):
     assert restored.tabs.count() == 5
 
 
+def test_load_all(window, qtbot, monkeypatch):
+    from threading import get_ident
+
+    page = window.pages[0]
+    site = window.site()
+    main_thread = get_ident()
+    fetched = []
+    indexed = []
+
+    def listing(number, ids, pages):
+        rows = [
+            tracker.Torrent(str(i), "", "", "", "", SITE + "/cover", i) for i in ids
+        ]
+        return tracker.Listing(f"{site}/bookmarks.php?page={number}", rows, pages, {})
+
+    def fetch(url, kind, *, report, cache):
+        assert get_ident() != main_thread
+        assert kind == "Bookmarks"
+        fetched.append(url)
+        report("Reading bookmarks", 3, 5)
+        if len(fetched) == 1:
+            return listing(2, [17, 18], {"Next >": "?page=3"})
+        return listing(3, [18, 19], {})
+
+    def get_torrent(number, host, *, report):
+        assert get_ident() != main_thread
+        assert host == site
+        indexed.append(number)
+        report("Reading properties", 2, 4)
+        return details.Details(number, str(number), "", {}, [], "", [])
+
+    monkeypatch.setattr(tracker, "fetch", fetch)
+    monkeypatch.setattr(details, "get_torrent", get_torrent)
+    page.render(listing(1, [17], {"Next >": "?page=2", "Last >>": "?page=3"}))
+    window.tabs.setCurrentWidget(page)
+    page.view.item(0).setSelected(True)
+    page.all.click()
+    assert not page.all.isEnabled()
+    qtbot.waitUntil(lambda: page.view.count() == 2)
+    task = window.activity.active[page.pages_job]
+    assert (task.done, task.total) == (2, 3)
+    assert page.view.isEnabled()
+    qtbot.waitUntil(lambda: page.index_job.isActive())
+    assert [page.item_id(page.view.item(i)) for i in range(3)] == [17, 18, 19]
+    assert [item.number for item in page.selected()] == [17]
+    assert not page.more.isEnabled()
+    assert window.connection.isEnabled()
+    qtbot.waitUntil(lambda: not page.index_job.isActive())
+    assert fetched == [f"{site}/bookmarks.php?page={i}" for i in (2, 3)]
+    assert indexed == [18, 19]
+    assert {i for i, _ in window.cache.history(site)} == {17, 18, 19}
+    log = window.activity.log.toPlainText()
+    assert "3 unique bookmarks  3/3" in log
+    assert "Indexed torrent 19  3/3" in log
+    assert "DuckDB hit for torrent 17" in log
+
+
+def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
+    page = window.pages[0]
+    rows = [
+        tracker.Torrent(str(i), "", "", "", "", SITE + "/cover", i) for i in (18, 19)
+    ]
+    fetch = Mock(return_value=details.Details(18, "Demo", "", {}, [], "", []))
+    monkeypatch.setattr(details, "get_torrent", fetch)
+    page.render(tracker.Listing(window.site(), rows, {}, {}))
+    assert not page.more.isEnabled()
+    page.all.click()
+    qtbot.waitUntil(lambda: page.index_position == 1)
+    window.host.setCurrentText(SITE)
+    assert not page.index_job.isActive()
+    assert not page.all.isEnabled()
+    assert "[Index bookmark details] Cancelled" in window.activity.log.toPlainText()
+    fetch.assert_called_once()
+
+
 @pytest.mark.parametrize("index", [0, 1, 2])
 def test_open_from_list(window, qtbot, index):
     w = window

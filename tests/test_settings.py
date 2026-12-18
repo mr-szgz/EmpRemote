@@ -29,6 +29,14 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     assert w.tabs.currentWidget() is tab
     qtbot.waitUntil(lambda: not tab.job.isActive())
     assert tab.rows["thumbnails"][0].text() == "1"
+    assert tab.threads.value() == w.activity.pool_size == 1
+    tab.threads.setValue(3)
+    assert tab.save_button.isEnabled()
+    tab.reset_button.click()
+    assert tab.threads.value() == 1
+    tab.threads.setValue(2)
+    tab.save_button.click()
+    assert w.activity.pool_size == w.settings.value("workerThreads", type=int) == 2
     tab.age.setValue(120)
     assert tab.save_button.isEnabled()
     tab.reset_button.click()
@@ -85,3 +93,55 @@ def test_media_scan():
         [url, url, "https://media.invalid/movie.mp4", "https://media.invalid/about"],
         report=Mock(),
     ) == [url]
+
+
+def test_shared_worker_limit(qtbot):
+    from threading import Event, get_ident
+
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote.activity import Activity
+    from empremote.jobs import Job
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    activity = Activity(window)
+    jobs = [Job(window, activity, background=True) for _ in range(2)]
+    release = Event()
+    started = [Event(), Event()]
+    results = []
+    gui = get_ident()
+
+    def work(index, *, report):
+        started[index].set()
+        release.wait(timeout=3)
+        return get_ident()
+
+    def receive(worker):
+        assert get_ident() == gui
+        assert worker != gui
+        results.append(worker)
+
+    def launch():
+        for index, job in enumerate(jobs):
+            job.start(
+                str(index), lambda report, i=index: work(i, report=report), receive
+            )
+
+    launch()
+    qtbot.waitUntil(started[0].is_set)
+    assert not jobs[1].future.running()
+    activity.configure_threads(2)
+    assert activity.pool_size == 1
+    release.set()
+    qtbot.waitUntil(lambda: len(results) == 2)
+    assert results[0] == results[1]
+    assert activity.pool_size == 2
+    release.clear()
+    for event in started:
+        event.clear()
+    launch()
+    qtbot.waitUntil(lambda: all(event.is_set() for event in started))
+    release.set()
+    qtbot.waitUntil(lambda: len(results) == 4)
+    assert results[2] != results[3]
