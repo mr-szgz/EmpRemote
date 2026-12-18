@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a bookmark count to the Bookmarks toolbar.
+
+### Changed
+
+- Changed Bookmarks to load every page automatically when the cache is empty.
+- Changed Refresh to stop at the first saved bookmark and show new bookmarks above existing results without clearing selections or filters.
+- Updated bookmarks, search results, and collage grids to load saved tags and visible covers in batches.
+- Kept the Activity progress bar visible after tasks finish.
+
+### Removed
+
+- Removed the Load more and Load All buttons from Bookmarks.
+
+### Fixed
+
+- Fixed Bookmarks starting empty instead of restoring the full saved list at startup.
+
 ## [0.4.1] - 2026-12-18
 
 ### Fixed

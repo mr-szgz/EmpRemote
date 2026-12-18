@@ -1,27 +1,20 @@
 import sys
 from functools import partial
 from importlib.metadata import distribution, version
-from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 import qt_themes
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QIcon, QPixmap
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
+from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPushButton,
-    QSpinBox,
-    QSplitter,
     QStyle,
     QSystemTrayIcon,
     QTabBar,
@@ -37,189 +30,12 @@ from . import APP, tracker
 from .activity import Activity
 from .browser import SITE, login
 from .cache import Cache, cache_path
-from .details import index_details
-from .images import image
+from .grid import Browser, TorrentGrid, button
 from .jobs import Job
 from .settings import Settings
 from .status import Status
-from .tags import Tags
 from .torrents import DetailDock, Torrents, TorrentTab
 from .updates import UpdateDialog
-
-
-def button(layout, text, slot):
-    control = QPushButton(text)
-    control.clicked.connect(slot)
-    layout.addWidget(control)
-    return control
-
-
-class Grid(QListWidget):
-    def __init__(self, window):
-        super().__init__()
-        self.setViewMode(QListWidget.IconMode)
-        self.setMovement(QListWidget.Static)
-        self.setResizeMode(QListWidget.Adjust)
-        self.setSelectionMode(QListWidget.ExtendedSelection)
-        self.setWordWrap(True)
-        self.setUniformItemSizes(True)
-        self.setIconSize(QSize(208, 156))
-        self.setGridSize(QSize(236, 270))
-        self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
-        self.cache = window.cache
-        self.loader = Job(self, window.activity, background=True)
-        self.timer = QTimer(self, singleShot=True, interval=750)
-        self.timer.timeout.connect(self.load_visible)
-        self.verticalScrollBar().valueChanged.connect(lambda: self.timer.start())
-        self.pending = {}
-        self.numbers = {}
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.timer.start()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.timer.start()
-
-    def clear_rows(self):
-        self.clear()
-        self.pending = {}
-        self.numbers.clear()
-        self.timer.stop()
-
-    def populate(self, rows):
-        added = []
-        for row in rows:
-            if row.number in self.numbers:
-                continue
-            item = QListWidgetItem(
-                f"{row.size}    ↑ {row.seeds}    ↓ {row.peers}\n{row.title}", self
-            )
-            item.setToolTip(row.title)
-            item.setSizeHint(QSize(228, 262))
-            item.setData(Qt.UserRole, row)
-            added.append(row.number)
-            self.numbers[row.number] = item
-            if row.cover:
-                self.pending[self.row(item)] = row.cover
-        self.timer.start()
-        return added
-
-    def load_visible(self):
-        if self.isVisible() and not self.loader.isActive():
-            visible = [
-                i
-                for i in range(self.count())
-                if not self.item(i).isHidden()
-                and self.visualItemRect(self.item(i)).intersects(self.viewport().rect())
-            ]
-            remaining = [i for i in visible if i in self.pending]
-            if remaining:
-                index = remaining[0]
-                number = self.item(index).data(Qt.UserRole).number
-                url = self.pending.pop(index)
-                self.loader.start(
-                    "Visible covers",
-                    partial(
-                        image,
-                        self.cache,
-                        url,
-                        number,
-                        len(visible) - len(remaining),
-                        len(visible),
-                    ),
-                    partial(self.display, self.pending, index),
-                )
-
-    def display(self, page, index, result):
-        data, cached = result
-        if page is self.pending:
-            pixmap = QPixmap()
-            pixmap.loadFromData(data)
-            self.item(index).setIcon(QIcon(pixmap))
-        if cached:
-            self.load_visible()
-        else:
-            self.timer.start()
-
-
-class Browser(QWidget):
-    def __init__(self, window):
-        super().__init__()
-        self.window = window
-        self.listing = None
-        self.toolbar = QWidget()
-        self.row = QHBoxLayout(self.toolbar)
-        self.row.setContentsMargins(0, 0, 0, 0)
-        self.body = QVBoxLayout(self)
-        self.body.addWidget(self.toolbar)
-
-    def connect_view(self):
-        self.view.itemSelectionChanged.connect(self.window.selection_changed)
-        self.view.currentItemChanged.connect(lambda: self.window.selection_changed())
-        self.view.itemDoubleClicked.connect(self.open_item)
-
-    def add_navigation(self):
-        row = self.row
-        row.addStretch()
-        self.previous = button(row, "Previous", lambda: self.go(self.current - 1))
-        self.number = QSpinBox(minimum=1, maximum=999999, prefix="Page ")
-        self.number.lineEdit().returnPressed.connect(self.jump)
-        row.addWidget(self.number)
-        self.jump_button = button(row, "Go", self.jump)
-        self.next = button(row, "Next", lambda: self.go(self.current + 1))
-        self.reset_navigation()
-
-    def reset_navigation(self):
-        self.previous.setEnabled(False)
-        self.next.setEnabled(False)
-        self.number.setEnabled(False)
-        self.jump_button.setEnabled(False)
-
-    def update_navigation(self, listing):
-        self.number.setEnabled(True)
-        self.jump_button.setEnabled(True)
-        if "Last >>" in listing.pages:
-            last = dict(parse_qsl(urlsplit(listing.pages["Last >>"]).query))
-            self.number.setMaximum(int(last["page"]))
-        elif "Next >" not in listing.pages:
-            self.number.setMaximum(self.current)
-        else:
-            self.number.setMaximum(self.current + 1)
-        self.number.setValue(self.current)
-        self.previous.setEnabled(self.current > 1)
-        self.next.setEnabled("Next >" in listing.pages)
-
-    def jump(self):
-        if self.listing and self.number.value() != self.current:
-            self.go(self.number.value())
-
-    def go(self, number):
-        url = urlsplit(self.listing.url)
-        params = dict(parse_qsl(url.query))
-        params["page"] = number
-        self.request(url._replace(query=urlencode(params)).geturl())
-
-    def request(self, url, append=False):
-        self.window.job.start(
-            self.kind,
-            partial(tracker.fetch, url, self.kind, cache=self.window.cache),
-            partial(self.render, append=append),
-        )
-
-    def render(self, listing, append=False):
-        if not append:
-            self.reset()
-        self.listing = listing
-        params = dict(parse_qsl(urlsplit(listing.url).query))
-        self.current = int(params["page"]) if "page" in params else 1
-        self.show_rows(listing)
-        self.window.activity.write(
-            f"[{self.kind}] Rendered {len(listing.rows)} rows on page {self.current}"
-        )
-        if not listing.rows:
-            self.window.statusBar().showMessage("No results", 4000)
 
 
 class Collages(Browser):
@@ -265,146 +81,6 @@ class Collages(Browser):
             tab.render(tracker.Listing(self.listing.url, rows, {}, {}))
             self.window.add_closable(tab, title)
             self.window.tabs.setCurrentWidget(tab)
-
-
-class TorrentGrid(Browser):
-    index_title = "Index torrent details"
-
-    def __init__(self, window):
-        super().__init__(window)
-        self.view = Grid(window)
-        self.connect_view()
-        self.download = button(self.row, "Download…", self.save)
-        self.download.setEnabled(False)
-        self.view.itemSelectionChanged.connect(self.selection)
-        self.tags = Tags()
-        self.tags.changed.connect(self.filter_rows)
-        self.filters = QTabWidget()
-        self.filters.addTab(self.tags, "Tags")
-        splitter = QSplitter()
-        splitter.addWidget(self.view)
-        splitter.addWidget(self.filters)
-        splitter.setStretchFactor(0, 1)
-        splitter.setSizes([800, 265])
-        self.body.addWidget(splitter, 1)
-        self.index_job = Job(self, window.activity, background=True)
-        self.index_timer = QTimer(self, singleShot=True, interval=250)
-        self.index_timer.timeout.connect(self.start_index)
-        self.index_job.finished.connect(self.index_finished)
-        self.index_numbers = []
-        self.index_position = 0
-
-    def reset(self):
-        self.index_timer.stop()
-        self.index_numbers = []
-        self.index_position = 0
-        if self.index_job.isActive():
-            self.index_job.cancel_sequence()
-        self.view.clear_rows()
-        self.tags.reset()
-        self.filters.setTabText(0, "Tags")
-        self.listing = None
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.index_timer.start()
-
-    def show_rows(self, listing):
-        added = self.view.populate(listing.rows)
-        self.index_numbers.extend(added)
-        for number in added:
-            self.filter_item(number)
-        if self.isVisible():
-            self.index_timer.start()
-
-    def filter_item(self, number):
-        item = self.view.numbers[number]
-        hidden = not self.tags.matches(number)
-        if hidden and item.isSelected():
-            item.setSelected(False)
-        item.setHidden(hidden)
-
-    def filter_rows(self):
-        for number in self.view.numbers:
-            self.filter_item(number)
-        self.view.timer.start()
-        count = len(self.tags.included) + len(self.tags.excluded)
-        self.filters.setTabText(0, f"Tags ({count})" if count else "Tags")
-
-    def open_item(self, item):
-        self.window.open_torrent(self.item_id(item))
-
-    def item_id(self, item):
-        return item.data(Qt.UserRole).number
-
-    def selection(self):
-        self.download.setEnabled(bool(self.view.selectedItems()))
-
-    def selected(self):
-        return [item.data(Qt.UserRole) for item in self.view.selectedItems()]
-
-    def save(self):
-        folder = QFileDialog.getExistingDirectory(self, "Download torrents")
-        if folder:
-            self.window.job.start(
-                "Download torrents",
-                partial(
-                    tracker.act,
-                    self.listing,
-                    self.selected(),
-                    Path(folder),
-                    cache=self.window.cache,
-                ),
-                lambda n: self.window.statusBar().showMessage(
-                    f"Saved {n} to {folder}", 5000
-                ),
-            )
-
-    def start_index(self):
-        if (
-            self.index_position < len(self.index_numbers)
-            and not self.index_job.isActive()
-        ):
-            self.index_site = self.window.site()
-            self.index_job.start(
-                self.index_title,
-                self.next_detail(),
-                self.indexed,
-                advance=self.advance_index,
-            )
-
-    def index_finished(self):
-        if self.index_job.cancelled and self.isVisible() and self.listing:
-            self.index_timer.start()
-
-    def next_detail(self):
-        return partial(
-            index_details,
-            self.window.cache,
-            self.index_site,
-            self.index_numbers[self.index_position : self.index_position + 64],
-            self.index_position,
-            len(self.index_numbers),
-        )
-
-    def advance_index(self, result):
-        batch, cached = result
-        for data in batch:
-            number = data.number
-            self.tags.add(number, set(data.properties["Tags"].split(", ")) - {""})
-            item = self.view.numbers[number]
-            if data.cover and not item.data(Qt.UserRole).cover:
-                self.view.pending[self.view.row(item)] = data.cover
-            self.filter_item(number)
-        if not self.view.timer.isActive():
-            self.view.timer.start()
-        self.index_position += len(batch)
-        if self.index_position < len(self.index_numbers):
-            return self.next_detail(), 1 if cached else 1000
-
-    def indexed(self, result):
-        if self.window.tabs.currentWidget() is self.window.torrents:
-            self.window.torrents.refresh()
 
 
 class Collage(TorrentGrid):
@@ -455,23 +131,64 @@ class Bookmarks(TorrentGrid):
         self.cleanup = QPushButton("Cleanup")
         row.addWidget(self.cleanup)
         self.menu = QMenu(self.cleanup)
-        self.cleanup.setMenu(self.menu)
+        self.cleanup.clicked.connect(self.show_cleanup)
         row.addStretch()
-        self.more = button(row, "Load more", self.load_more)
-        self.all = button(row, "Load All", self.load_all)
+        self.count_label = QLabel()
+        row.addWidget(self.count_label)
         self.pages_job = Job(self.toolbar, window.activity)
         self.pages_job.finished.connect(lambda: window.connection.setEnabled(True))
-        self.index_job.finished.connect(self.update_load_all)
         self.reset()
 
     def reset(self):
         super().reset()
         self.cleanup.setEnabled(False)
-        self.more.setEnabled(False)
-        self.all.setEnabled(False)
+        self.count_label.setText("0 bookmarks")
+
+    def restore(self):
+        result = tracker.cached_bookmarks(self.window.site(), self.window.cache)
+        if result.rows:
+            self.listing = result
+            self.add_rows(result.rows, index_missing=False)
+            self.update_count()
+            self.window.activity.write(
+                f"[Bookmarks] Restored {self.view.count():,} bookmarks from DuckDB"
+            )
+
+    def scanned(self, listing):
+        if self.listing is None:
+            self.render(listing)
+            return
+        added = len(listing.rows) - len(self.listing.rows)
+        if added < 0 or listing.rows[added:] != self.listing.rows:
+            self.render(listing)
+            return
+        self.listing = listing
+        if added:
+            self.add_rows(listing.rows[:added], prepend=True)
+        self.update_count()
 
     def refresh(self):
-        self.request(self.window.site() + tracker.BOOKMARKS)
+        self.window.connection.setEnabled(False)
+        self.pages_job.start(
+            "Scan bookmarks",
+            partial(tracker.scan_bookmarks, self.window.site(), self.window.cache),
+            self.scanned,
+        )
+
+    def show_cleanup(self):
+        self.window.job.start(
+            "Read cleanup options",
+            partial(tracker.bookmark_actions, self.window.site()),
+            self.cleanup_options,
+        )
+
+    def cleanup_options(self, listing):
+        self.listing.cleanup = listing.cleanup
+        self.listing.account = listing.account
+        self.menu.clear()
+        for label in listing.cleanup:
+            self.menu.addAction(label, partial(self.clean, label))
+        self.menu.popup(self.cleanup.mapToGlobal(self.cleanup.rect().bottomLeft()))
 
     def selection(self):
         super().selection()
@@ -479,17 +196,14 @@ class Bookmarks(TorrentGrid):
 
     def show_rows(self, listing):
         super().show_rows(listing)
-        self.more.setEnabled("Next >" in listing.pages)
-        self.update_load_all()
-        self.menu.clear()
-        for label in listing.cleanup:
-            self.menu.addAction(label, partial(self.clean, label))
-        self.cleanup.setEnabled(bool(listing.cleanup))
+        self.update_count()
 
-    def start_index(self, listing=None):
-        if not self.pages_job.isActive():
-            super().start_index()
-            self.update_load_all()
+    def update_count(self):
+        count = self.view.count()
+        self.count_label.setText(
+            f"{count:,} bookmark" if count == 1 else f"{count:,} bookmarks"
+        )
+        self.cleanup.setEnabled(bool(count))
 
     def remove_selected(self):
         items = self.selected()
@@ -530,62 +244,6 @@ class Bookmarks(TorrentGrid):
                 ),
                 self.render,
             )
-
-    def load_more(self):
-        self.request(
-            urljoin(self.listing.url, self.listing.pages["Next >"]), append=True
-        )
-
-    def update_load_all(self):
-        self.all.setEnabled(
-            self.listing is not None
-            and (
-                "Next >" in self.listing.pages
-                or (
-                    not self.index_job.isActive()
-                    and self.index_position < len(self.index_numbers)
-                )
-            )
-        )
-
-    def load_all(self):
-        if "Next >" not in self.listing.pages:
-            self.start_index()
-            return
-        self.last_page = 0
-        self.window.connection.setEnabled(False)
-        self.pages_job.start(
-            "Load all bookmarks",
-            self.next_page(),
-            self.start_index,
-            advance=self.append_page,
-        )
-
-    def next_page(self):
-        pages = self.listing.pages
-        if "Last >>" in pages:
-            self.last_page = int(
-                dict(parse_qsl(urlsplit(pages["Last >>"]).query))["page"]
-            )
-        return partial(
-            tracker.fetch_bookmark_page,
-            urljoin(self.listing.url, pages["Next >"]),
-            self.current,
-            self.last_page,
-            self.window.cache,
-        )
-
-    def append_page(self, listing):
-        self.render(listing, append=True)
-        more = "Next >" in listing.pages
-        self.window.activity.update_task(
-            self.pages_job,
-            f"Loaded page {self.current} - {self.view.count():,} unique bookmarks",
-            self.current,
-            self.last_page if more else self.current,
-        )
-        if more:
-            return self.next_page(), 1000
 
 
 class Window(QMainWindow):
@@ -670,6 +328,7 @@ class Window(QMainWindow):
         self.preferences = Settings(self)
         view_menu.addAction("Settings", self.open_settings)
         self.host.currentTextChanged.connect(self.reset)
+        self.host.currentTextChanged.connect(self.pages[0].restore)
         self.job = Job(panel, self.activity)
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
@@ -686,6 +345,7 @@ class Window(QMainWindow):
                 self.tabs.tabBar().moveTab(self.tabs.indexOf(self.by_kind(kind)), index)
             self.tabs.setCurrentWidget(self.by_kind(self.settings.value("activeTab")))
             self.details.content.restoreState(self.settings.value("detailsLayout"))
+        self.pages[0].restore()
         self.tabs.currentChanged.connect(self.open_tab)
         self.open_tab(self.tabs.currentIndex())
 
@@ -831,6 +491,7 @@ class Window(QMainWindow):
         if (
             isinstance(tab, Browser)
             and tab.kind in ("Bookmarks", "Collages")
+            and not (isinstance(tab, Bookmarks) and tab.pages_job.isActive())
             and not tab.listing
         ):
             tab.refresh()
@@ -840,8 +501,12 @@ class Window(QMainWindow):
         self.job.start(
             "Sign in",
             partial(login, self.site()),
-            lambda result: self.open_tab(self.tabs.currentIndex()),
+            self.signed_in,
         )
+
+    def signed_in(self, result):
+        self.pages[0].refresh()
+        self.open_tab(self.tabs.currentIndex())
 
 
 def main():

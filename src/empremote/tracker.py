@@ -1,7 +1,6 @@
 import json
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass
 from time import sleep
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -9,28 +8,10 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
 from .browser import PROFILE, PROFILE_LOCK
+from .models import Listing, Torrent
 
 BOOKMARKS = "/bookmarks.php?type=torrents"
 COLLAGES = "/userhistory.php?action=subscribed_collages&showall=1"
-
-
-@dataclass
-class Torrent:
-    title: str
-    size: str
-    seeds: str
-    peers: str
-    download: str
-    cover: str
-    number: int
-
-
-@dataclass
-class Listing:
-    url: str
-    rows: list
-    pages: dict
-    cleanup: dict
 
 
 @contextmanager
@@ -131,7 +112,7 @@ def collages(page):
     return rows
 
 
-def load(client, url, kind, report, cache, *, invalidate=False):
+def read_page(client, url, kind, report):
     endpoint = urlsplit(url)
     query = parse_qs(endpoint.query)
     number = int(query["page"][0]) if "page" in query else 1
@@ -151,10 +132,16 @@ def load(client, url, kind, report, cache, *, invalidate=False):
         rows = search_results(content)
     profile = page.select_one("#userinfo_username a")["href"]
     account = f"{urlsplit(response.url).hostname}/{parse_qs(urlsplit(profile).query)['id'][0]}"
+    return Listing(response.url, rows, links(page), forms, account), number
+
+
+def load(client, url, kind, report, cache):
+    listing, number = read_page(client, url, kind, report)
+    rows = listing.rows
     report(f"Caching {len(rows)} rows in DuckDB", 4, 5)
-    cache.store_page(account, kind, number, rows, invalidate=invalidate)
+    cache.store_page(listing.account, kind, number, rows)
     report(f"Cached {len(rows)} rows", 5, 5)
-    return Listing(response.url, rows, links(page), forms)
+    return listing
 
 
 def fetch(url, kind, *, report, cache):
@@ -163,16 +150,88 @@ def fetch(url, kind, *, report, cache):
         return load(client, url, kind, report, cache)
 
 
-def fetch_bookmark_page(url, current, total, cache, *, report):
+def cached_bookmarks(site, cache):
+    return Listing(
+        site + BOOKMARKS, cache.bookmark_rows(urlsplit(site).hostname), {}, {}
+    )
+
+
+def scan_bookmarks(site, cache, *, report):
+    report("Opening Chrome profile")
+    with session() as client:
+        return scan_pages(client, site, cache, report)
+
+
+def scan_pages(client, site, cache, report, *, rebuild=False):
+    url = site + BOOKMARKS
+    current = total = 0
+    new = {}
+
     def progress(message, done=0, steps=0):
         report(f"Page {current + 1} - {message}", current, total, step=(done, steps))
 
-    return fetch(url, "Bookmarks", report=progress, cache=cache)
+    listing, current = read_page(client, url, "Bookmarks", progress)
+    account = listing.account
+    known = set() if rebuild else cache.bookmark_ids(account)
+    while True:
+        if "Last >>" in listing.pages:
+            total = int(parse_qs(urlsplit(listing.pages["Last >>"]).query)["page"][0])
+        reached_cache = False
+        for row in listing.rows:
+            if row.number in known:
+                reached_cache = True
+                break
+            new[row.number] = row
+        if reached_cache or "Next >" not in listing.pages:
+            break
+        report(
+            f"Found {len(known) + len(new):,} unique bookmarks",
+            current,
+            total,
+            step=(5, 5),
+        )
+        url = urljoin(listing.url, listing.pages["Next >"])
+        sleep(1)
+        listing, current = read_page(client, url, "Bookmarks", progress)
+
+    report(f"Saving {len(new):,} new bookmarks", current, current, step=(4, 5))
+    cache.store_page(
+        account,
+        "Bookmarks",
+        1,
+        list(new.values()),
+        invalidate=rebuild,
+        prepend=not rebuild,
+    )
+    result = cached_bookmarks(site, cache)
+    report(
+        f"Loaded {len(result.rows):,} unique bookmarks", current, current, step=(5, 5)
+    )
+    return result
+
+
+def bookmark_actions(site, *, report):
+    with session() as client:
+        return read_page(client, site + BOOKMARKS, "Bookmarks", report)[0]
 
 
 def batch(client, listing, items, folder, report, cache):
     for index, item in enumerate(items):
         if folder is not None:
+            if item.download is None:
+                report(
+                    f"Reading download link for torrent {item.number}",
+                    index,
+                    len(items),
+                )
+                response = client.get(
+                    urljoin(listing.url, f"/torrents.php?id={item.number}"),
+                    fail_on_status_code=True,
+                )
+                page = BeautifulSoup(response.body(), "html.parser")
+                item.download = page.select_one(
+                    'a[href^="/torrents.php?action=download&"]'
+                )["href"]
             url = urljoin(listing.url, item.download)
             data = cache.torrent(url)
             if data is not None:
@@ -226,18 +285,17 @@ def act(listing, items, folder=None, cleanup=None, *, report, cache):
             )
             report(f"HTTP {response.status} cleanup response")
         else:
+            if folder is None and not listing.cleanup:
+                listing, _ = read_page(client, listing.url, "Bookmarks", report)
             batch(client, listing, items, folder, report, cache)
         if folder is None:
-            report("Refreshing bookmarks in 1 second")
-            sleep(1)
-            return load(
-                client,
-                urljoin(listing.url, BOOKMARKS),
-                "Bookmarks",
-                report,
-                cache,
-                invalidate=True,
-            )
+            site = urljoin(listing.url, "/").rstrip("/")
+            if cleanup:
+                report("Refreshing bookmarks in 1 second")
+                sleep(1)
+                return scan_pages(client, site, cache, report, rebuild=True)
+            cache.remove_bookmarks(listing.account, items)
+            return cached_bookmarks(site, cache)
         return len(items)
 
 

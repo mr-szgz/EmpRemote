@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -6,6 +7,7 @@ from PySide6.QtCore import QEvent, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from empremote import app, status, tracker
+from empremote.images import image
 
 SITE = "https://test.invalid"
 HTML = b"""<div id="userinfo_username"><a href="/user.php?id=1">Test</a></div><div id="content">
@@ -65,26 +67,22 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     page = window.pages[0]
     page.render(data)
     window.tabs.setCurrentIndex(1)
-    assert page.more.isEnabled()
+    assert page.count_label.text() == "2 bookmarks"
     assert not page.remove.isEnabled()
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
     assert page.remove.isEnabled()
-    assert page.menu.actions()[0].text() == "Remove Snatched"
+    assert page.cleanup.isEnabled()
     last = tracker.Listing(
         SITE + "/bookmarks.php?page=2",
         [data.rows[1], tracker.Torrent("Last", "2 GiB", "1", "0", "/get", "", 125)],
         {},
         data.cleanup,
     )
-    fetch = Mock(return_value=last)
-    monkeypatch.setattr(tracker, "fetch", fetch)
-    page.more.click()
-    qtbot.waitUntil(lambda: page.view.count() == 3)
-    assert fetch.call_args.args[0] == SITE + "/bookmarks.php?page=2"
-    assert not page.more.isEnabled()
+    page.render(last, append=True)
+    assert page.count_label.text() == "3 bookmarks"
     assert [x.number for x in page.selected()] == [123, 124]
-    window.host.setCurrentText("https://test.invalid")
+    window.host.setCurrentText("https://other.invalid")
     assert page.view.count() == 0
     assert not page.cleanup.isEnabled()
 
@@ -95,6 +93,7 @@ def test_actions(monkeypatch, tmp_path):
     data = listing(client, cache)
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     monkeypatch.setattr(tracker, "sleep", Mock())
+    client.get.return_value.body.return_value = HTML.replace(b"Next &gt;", b"")
     tracker.act(data, [], cleanup="Remove Snatched", report=Mock(), cache=cache)
     assert client.post.call_args.kwargs["form"] == {
         "action": "remove_snatched",
@@ -248,7 +247,8 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     assert (current.value(), current.maximum()) == (3, 4)
     assert "Torrent 42" in current.text()
     dock.finish(1, cancelled=True)
-    assert overall.isHidden() and current.isHidden()
+    assert overall.isVisible() and current.isHidden()
+    assert "Cancelled" in overall.text()
     dock.copy_button.click()
     clipboard.setText.assert_called_once_with(dock.log.toPlainText())
 
@@ -309,7 +309,7 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
     assert restored.db.execute("SELECT title,titles FROM collages").fetchall() == [
         ("Collection", ["First", "Second"])
     ]
-    assert app.image(restored, data.rows[0].cover, 123, 0, 1, report=Mock()) == (
+    assert image(restored, data.rows[0].cover, 123, 0, 1, report=Mock()) == (
         b"thumbnail",
         True,
     )
@@ -443,3 +443,92 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     assert second.pages[2].field.currentIndex() == 1
     assert second.dockWidgetArea(second.activity) == Qt.TopDockWidgetArea
     assert second.size() == first.size()
+
+
+def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
+    import duckdb
+
+    with duckdb.connect(str(app.cache_path())) as db:
+        db.execute("""
+            CREATE TABLE bookmarks(account VARCHAR,page INTEGER,position INTEGER,id BIGINT,PRIMARY KEY(account,id));
+            INSERT INTO bookmarks SELECT 'test.invalid/1', i//50, i%50, i FROM range(1,3001) t(i);
+            CREATE TABLE torrents(account VARCHAR,id BIGINT,title VARCHAR,size VARCHAR,seeds VARCHAR,peers VARCHAR,PRIMARY KEY(account,id));
+            INSERT INTO torrents SELECT account,id,'Saved','1 GiB','2','1' FROM bookmarks;
+            CREATE TABLE details(site VARCHAR,id BIGINT,payload VARCHAR,fetched TIMESTAMP,PRIMARY KEY(site,id));
+            INSERT INTO details SELECT 'https://test.invalid',id,
+                '{"properties":{"Tags":"saved"},"cover":null}',now()-INTERVAL '1 year' FROM bookmarks;
+        """)
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat)
+    settings.setValue("site", SITE)
+    monkeypatch.setattr(app, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
+    window = app.Window()
+    qtbot.addWidget(window)
+    page = window.pages[0]
+    assert page.count_label.text() == "3,000 bookmarks"
+    assert list(page.view.numbers) == list(range(1, 3001))
+    assert len(page.tags.index["saved"]) == 3000
+    assert page.index_numbers == []
+    window.show()
+    window.tabs.setCurrentWidget(page)
+    qtbot.waitUntil(lambda: not page.index_timer.isActive())
+    assert not page.index_job.isActive()
+    session.assert_not_called()
+
+    original = page.view.item(0)
+    original.setSelected(True)
+    page.tags.toggle("saved", False)
+    newest = replace(page.listing.rows[0], number=3001)
+    updated = tracker.Listing(
+        SITE + tracker.BOOKMARKS, [newest, *page.listing.rows], {}, {}
+    )
+    page.scanned(updated)
+    page.scanned(updated)
+    assert page.view.count() == 3001
+    assert page.item_id(page.view.item(0)) == 3001
+    assert page.view.item(1) is original
+    assert original.isSelected()
+    assert page.view.item(0).isHidden()
+    assert page.index_numbers == [3001]
+    page.reset()
+
+
+def test_incremental_bookmark_scan(tmp_path, monkeypatch):
+    cache = app.Cache(app.cache_path())
+    client = Mock()
+    data = listing(client, cache)
+    cache.store_page(
+        "test.invalid/1", "Bookmarks", 2, [replace(data.rows[0], number=124)]
+    )
+    cache.store_page(
+        "other.invalid/1", "Bookmarks", 1, [replace(data.rows[0], number=125)]
+    )
+    client.get.reset_mock()
+    client.get.side_effect = [
+        Mock(url=SITE + tracker.BOOKMARKS, body=lambda: HTML.replace(b"123", b"125")),
+        Mock(
+            url=SITE + "/bookmarks.php?page=2",
+            body=lambda: HTML.replace(b"?page=2", b"?page=3"),
+        ),
+    ]
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    result = tracker.scan_pages(client, SITE, cache, Mock())
+    assert client.get.call_count == 2
+    assert [row.number for row in result.rows] == [125, 123, 124]
+    assert result.rows[0].cover == data.rows[0].cover
+    assert result.rows[0].download.endswith("id=125")
+    cache.db.close()
+    cache = app.Cache(app.cache_path())
+    assert tracker.cached_bookmarks(SITE, cache) == result
+    client.get.side_effect = [
+        Mock(url=SITE + tracker.BOOKMARKS, body=lambda: HTML.replace(b"123", b"125"))
+    ]
+    assert tracker.scan_pages(client, SITE, cache, Mock()) == result
+    assert client.get.call_count == 3
+    cache.remove_bookmarks("test.invalid/1", [result.rows[1]])
+    assert [row.number for row in cache.bookmark_rows("test.invalid")] == [125, 124]
+    assert [row.number for row in cache.bookmark_rows("other.invalid")] == [125]

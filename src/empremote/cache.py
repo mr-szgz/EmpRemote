@@ -6,6 +6,7 @@ import duckdb
 from platformdirs import user_cache_path
 
 from . import APP
+from .models import Torrent
 
 
 def cache_path():
@@ -50,6 +51,14 @@ class Cache:
                 account VARCHAR, page INTEGER, position INTEGER, id BIGINT,
                 PRIMARY KEY(account,id)
             );
+            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS cover VARCHAR;
+            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS download VARCHAR;
+            CREATE TABLE IF NOT EXISTS bookmark_accounts (
+                host VARCHAR PRIMARY KEY, account VARCHAR
+            );
+            INSERT OR IGNORE INTO bookmark_accounts
+                SELECT split_part(account,'/',1), min(account) FROM bookmarks
+                GROUP BY 1 HAVING count(DISTINCT account)=1;
             CREATE TABLE IF NOT EXISTS collages (
                 account VARCHAR, page INTEGER, position INTEGER, title VARCHAR,
                 titles VARCHAR[], PRIMARY KEY(account,page,position)
@@ -63,6 +72,17 @@ class Cache:
             ).fetchone()
             if row:
                 return row[0]
+
+    def thumbnails(self, urls):
+        sources = {key(url): url for url in urls}
+        with self.db.cursor() as db:
+            return {
+                sources[source]: data
+                for source, data in db.execute(
+                    "SELECT source,data FROM thumbnails WHERE source IN (SELECT unnest(?))",
+                    [list(sources)],
+                ).fetchall()
+            }
 
     def store_thumbnail(self, url, data):
         with self.write_lock, self.db.cursor() as db:
@@ -84,7 +104,49 @@ class Cache:
                 "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [key(url), data]
             )
 
-    def store_page(self, account, kind, page, rows, *, invalidate=False):
+    def bookmark_rows(self, host):
+        with self.db.cursor() as db:
+            rows = db.execute(
+                """
+                SELECT t.title,t.size,t.seeds,t.peers,b.download,b.cover,b.id
+                FROM bookmark_accounts a
+                JOIN bookmarks b USING(account)
+                JOIN torrents t USING(account,id)
+                WHERE a.host=? ORDER BY b.page,b.position
+            """,
+                [host],
+            ).fetchall()
+        return [Torrent(*row) for row in rows]
+
+    def grid_details(self, site, numbers):
+        with self.db.cursor() as db:
+            return db.execute(
+                """
+                SELECT id, json_extract_string(payload,'$.properties.Tags'),
+                       json_extract_string(payload,'$.cover')
+                FROM details WHERE site=? AND id IN (SELECT unnest(?))
+            """,
+                [site, numbers],
+            ).fetchall()
+
+    def bookmark_ids(self, account):
+        with self.db.cursor() as db:
+            return {
+                row[0]
+                for row in db.execute(
+                    "SELECT id FROM bookmarks JOIN torrents USING(account,id) WHERE account=?",
+                    [account],
+                ).fetchall()
+            }
+
+    def remove_bookmarks(self, account, items):
+        with self.write_lock, self.db.cursor() as db:
+            db.execute(
+                "DELETE FROM bookmarks WHERE account=? AND id IN (SELECT unnest(?))",
+                [account, [item.number for item in items]],
+            )
+
+    def store_page(self, account, kind, page, rows, *, invalidate=False, prepend=False):
         with self.write_lock, self.db.cursor() as db:
             db.begin()
             if kind == "Collages":
@@ -107,34 +169,46 @@ class Cache:
                     )
             else:
                 if rows:
-                    db.executemany(
-                        "INSERT OR REPLACE INTO torrents VALUES (?,?,?,?,?,?)",
+                    db.execute(
+                        """
+                        INSERT OR REPLACE INTO torrents
+                        SELECT ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
+                    """,
                         [
-                            (
-                                account,
-                                row.number,
-                                row.title,
-                                row.size,
-                                row.seeds,
-                                row.peers,
-                            )
-                            for row in rows
+                            account,
+                            [r.number for r in rows],
+                            [r.title for r in rows],
+                            [r.size for r in rows],
+                            [r.seeds for r in rows],
+                            [r.peers for r in rows],
                         ],
                     )
                 if kind == "Bookmarks":
+                    db.execute(
+                        "INSERT OR REPLACE INTO bookmark_accounts VALUES (?,?)",
+                        [account.split("/")[0], account],
+                    )
                     if invalidate:
                         db.execute("DELETE FROM bookmarks WHERE account=?", [account])
-                    else:
-                        db.execute(
-                            "DELETE FROM bookmarks WHERE account=? AND page=?",
-                            [account, page],
-                        )
+                    elif prepend and rows:
+                        # Page is an ordering key. Prepending never rewrites the saved tail.
+                        page = db.execute(
+                            "SELECT coalesce(min(page),2)-1 FROM bookmarks WHERE account=?",
+                            [account],
+                        ).fetchone()[0]
                     if rows:
-                        db.executemany(
-                            "INSERT OR REPLACE INTO bookmarks VALUES (?,?,?,?)",
+                        db.execute(
+                            """
+                            INSERT OR REPLACE INTO bookmarks
+                            SELECT ?, ?, unnest(?), unnest(?), unnest(?), unnest(?)
+                        """,
                             [
-                                (account, page, index, row.number)
-                                for index, row in enumerate(rows)
+                                account,
+                                page,
+                                list(range(len(rows))),
+                                [r.number for r in rows],
+                                [r.cover for r in rows],
+                                [r.download for r in rows],
                             ],
                         )
             db.commit()
@@ -200,6 +274,8 @@ class Cache:
             for index, name in enumerate(tables, 1):
                 label = CACHES[name][0]
                 db.execute(f"DELETE FROM {name}")
+                if name == "bookmarks":
+                    db.execute("DELETE FROM bookmark_accounts")
                 report(f"Clearing {label.lower()}", index, len(tables))
             db.commit()
         return self.measure(report=report)

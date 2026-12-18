@@ -85,10 +85,16 @@ class Tags(QWidget):
         self.summary.setText("0")
         self.update_actions()
 
-    def add(self, number, names):
-        self.indexed.add(number)
-        for name in names:
-            self.index[name].add(number)
+    def add_many(self, rows):
+        changed = set()
+        for number, names in rows:
+            self.indexed.add(number)
+            for name in names.split(", "):
+                if name:
+                    self.index[name].add(number)
+                    changed.add(name)
+        self.list.setSortingEnabled(False)
+        for name in changed:
             if name not in self.items:
                 item = QListWidgetItem()
                 item.setData(Qt.UserRole, name)
@@ -96,6 +102,7 @@ class Tags(QWidget):
                 self.list.addItem(item)
                 item.setHidden(self.search.text().casefold() not in name.casefold())
             self.paint_tag(name)
+        self.list.setSortingEnabled(True)
         if self.search.text():
             self.update_count()
         else:

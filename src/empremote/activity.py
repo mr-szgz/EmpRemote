@@ -53,9 +53,9 @@ class Activity(QDockWidget):
         layout.addLayout(self.progress_layout)
         layout.addWidget(self.log, stretch=1)
         self.progress = QProgressBar()
-        self.hide_progress = QTimer(self, singleShot=True, interval=950)
-        self.hide_progress.timeout.connect(self.progress.hide)
-        self.progress.hide()
+        self.progress.setMinimumHeight(22)
+        self.progress.setValue(0)
+        self.progress.setFormat("Idle")
         self.progress_layout.addWidget(self.progress)
         self.bars.append(self.progress)
 
@@ -79,7 +79,6 @@ class Activity(QDockWidget):
         self.scroll_to_bottom()
 
     def begin(self, key, name, background=False):
-        self.hide_progress.stop()
         self.clock.start()
         self.active[key] = Task(name, monotonic(), background)
         self.update_task(key, "Started")
@@ -110,10 +109,9 @@ class Activity(QDockWidget):
                 bar.hide()
             if self.pool_size != self.threads:
                 self.configure_threads(self.threads)
-            if task.total and task.done == task.total:
-                self.hide_progress.start()
-            else:
-                self.progress.hide()
+            self.progress.setRange(0, 100)
+            self.progress.setValue(100 if result == "Completed" else 0)
+            self.progress.setFormat(f"{task.name}   {result}")
             self.status.showMessage(
                 f"{task.name}  {monotonic() - task.start:.2f}s", 4000
             )
@@ -131,6 +129,7 @@ class Activity(QDockWidget):
                 rows.append(item.step)
         while len(self.bars) < len(rows):
             bar = QProgressBar()
+            bar.setMinimumHeight(22)
             self.progress_layout.addWidget(bar)
             self.bars.append(bar)
         for bar, (name, done, total) in zip(self.bars, rows):

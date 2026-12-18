@@ -129,68 +129,51 @@ def test_lookup_tabs(window, qtbot):
     assert restored.tabs.count() == 5
 
 
-def test_load_all(window, qtbot, monkeypatch):
-    from threading import get_ident
-
+def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
     page = window.pages[0]
     site = window.site()
-    main_thread = get_ident()
     fetched = []
     indexed = []
 
-    def listing(number, ids, pages):
-        rows = [
-            tracker.Torrent(str(i), "", "", "", "", SITE + "/cover", i) for i in ids
-        ]
-        return tracker.Listing(f"{site}/bookmarks.php?page={number}", rows, pages, {})
-
-    def fetch(url, kind, *, report, cache):
-        assert get_ident() != main_thread
-        assert kind == "Bookmarks"
+    def read_page(client, url, kind, report):
         fetched.append(url)
+        number = len(fetched)
+        pages = (
+            {"Next >": f"?page={number + 1}", "Last >>": "?page=3"}
+            if number < 3
+            else {}
+        )
+        ids = [[17], [17, 18], [18, 19]][number - 1]
+        rows = [tracker.Torrent(str(i), "", "", "", "", "", i) for i in ids]
         report("Reading bookmarks", 3, 5)
-        if len(fetched) == 1:
-            return listing(2, [17, 18], {"Next >": "?page=3"})
-        return listing(3, [18, 19], {})
+        return tracker.Listing(
+            url, rows, pages, {}, tracker.urlsplit(site).hostname + "/1"
+        ), number
 
     def get_torrent(number, host, *, report):
-        assert get_ident() != main_thread
-        assert host == site
         indexed.append(number)
         report("Reading properties", 2, 4)
         return details.Details(number, str(number), "", {"Tags": ""}, [], "", [])
 
-    monkeypatch.setattr(tracker, "fetch", fetch)
+    monkeypatch.setattr(tracker, "session", nullcontext)
+    monkeypatch.setattr(tracker, "read_page", read_page)
+    monkeypatch.setattr(tracker, "sleep", Mock())
     monkeypatch.setattr(details, "get_torrent", get_torrent)
-    page.render(listing(1, [17], {"Next >": "?page=2", "Last >>": "?page=3"}))
     window.tabs.setCurrentWidget(page)
-    page.view.item(0).setSelected(True)
-    page.all.click()
-    assert not page.all.isEnabled()
-    qtbot.waitUntil(lambda: page.view.count() == 2)
-    task = window.activity.active[page.pages_job]
-    assert (task.done, task.total) == (2, 3)
-    assert task.step == ("Page 2 - Reading bookmarks", 3, 5)
-    assert page.view.isEnabled()
-    qtbot.waitUntil(lambda: page.index_job.isActive())
+    assert not page.toolbar.isEnabled()
+    qtbot.waitUntil(lambda: page.view.count() == 3)
     assert [page.item_id(page.view.item(i)) for i in range(3)] == [17, 18, 19]
-    assert [item.number for item in page.selected()] == [17]
-    assert not page.more.isEnabled()
+    assert page.count_label.text() == "3 bookmarks"
     assert window.connection.isEnabled()
     qtbot.waitUntil(lambda: page.index_position == 2)
-    assert window.activity.active[page.index_job].step == (
-        "Torrent 18 - Reading properties",
-        2,
-        4,
-    )
-    qtbot.waitUntil(lambda: not page.index_job.isActive())
-    assert fetched == [f"{site}/bookmarks.php?page={i}" for i in (2, 3)]
+    assert fetched == [
+        site + tracker.BOOKMARKS,
+        site + "/bookmarks.php?page=2",
+        site + "/bookmarks.php?page=3",
+    ]
     assert indexed == [18, 19]
     assert {i for i, _ in window.cache.history(site)} == {17, 18, 19}
-    log = window.activity.log.toPlainText()
-    assert "3 unique bookmarks  3/3" in log
-    assert "Indexed torrent 19  3/3" in log
-    assert "DuckDB hit for torrent 17" in log
+    assert "3 unique bookmarks  3/3" in window.activity.log.toPlainText()
 
 
 def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
@@ -201,12 +184,11 @@ def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
     fetch = Mock(return_value=details.Details(18, "Demo", "", {"Tags": ""}, [], "", []))
     monkeypatch.setattr(details, "get_torrent", fetch)
     page.render(tracker.Listing(window.site(), rows, {}, {}))
-    assert not page.more.isEnabled()
-    page.all.click()
+    window.tabs.setCurrentWidget(page)
     qtbot.waitUntil(lambda: page.index_position == 1)
     window.host.setCurrentText(SITE)
     assert not page.index_job.isActive()
-    assert not page.all.isEnabled()
+    assert page.count_label.text() == "0 bookmarks"
     assert "[Index bookmark details] Cancelled" in window.activity.log.toPlainText()
     fetch.assert_called_once()
 
@@ -259,7 +241,7 @@ def test_shared_grid_tags(window, qtbot):
     page.render(grid_listing(window, [17, 18, 18, 19]))
     window.tabs.setCurrentWidget(page)
     tags = page.tags
-    qtbot.waitUntil(lambda: page.index_position == 3)
+    qtbot.waitUntil(lambda: len(page.tags.indexed) == 3)
     assert tags.index == {"demo": {17, 18}, "blue": {18, 19}}
     assert tags.items["blue"].text() == "blue (2)"
 
@@ -298,8 +280,7 @@ def test_shared_grid_tags(window, qtbot):
     click("blue", Qt.ControlModifier)
     cache_tags(window, 20, "green, demo")
     page.render(grid_listing(window, [19, 20]), append=True)
-    assert visible() == [17]
-    qtbot.waitUntil(lambda: page.index_position == 4)
+    assert len(page.tags.indexed) == 4
     assert visible() == [17, 20]
     tags.clear.click()
     click("demo")
@@ -308,13 +289,13 @@ def test_shared_grid_tags(window, qtbot):
 
     search.render(grid_listing(window, [19]))
     window.tabs.setCurrentWidget(search)
-    qtbot.waitUntil(lambda: search.index_position == 1)
+    qtbot.waitUntil(lambda: len(search.tags.indexed) == 1)
     assert search.tags.index == {"blue": {19}}
     assert not search.view.item(0).isHidden()
-    assert search.view.pending[0] == SITE + "/cover"
+    assert search.view.pending[19] == SITE + "/cover"
     assert not hasattr(search, "remove")
     search.render(grid_listing(window, [17]))
-    qtbot.waitUntil(lambda: search.index_position == 1)
+    qtbot.waitUntil(lambda: len(search.tags.indexed) == 1)
     assert search.tags.index == {"demo": {17}}
     window.tabs.setCurrentWidget(page)
     assert visible() == [17, 18, 20]
@@ -362,6 +343,29 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
     qtbot.waitUntil(started.is_set)
     search.render(grid_listing(window, [17]))
     release.set()
-    qtbot.waitUntil(lambda: search.index_position == 1)
+    qtbot.waitUntil(lambda: len(search.tags.indexed) == 1)
     assert search.tags.index == {"demo": {17}}
     assert list(search.view.numbers) == [17]
+
+
+def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QPixmap
+
+    from empremote import grid
+
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    pixmap = QPixmap(24, 24)
+    pixmap.fill(Qt.red)
+    pixmap.save(buffer, "PNG")
+    window.cache.store_thumbnail(SITE + "/cover", bytes(buffer.data()))
+    cache_tags(window, 18, "saved")
+    download = Mock()
+    monkeypatch.setattr(grid, "image", download)
+    search = window.pages[2]
+    window.tabs.setCurrentWidget(search)
+    search.render(grid_listing(window, [17, 18]))
+    qtbot.waitUntil(lambda: not search.view.pending)
+    assert all(not search.view.item(i).icon().isNull() for i in range(2))
+    download.assert_not_called()
