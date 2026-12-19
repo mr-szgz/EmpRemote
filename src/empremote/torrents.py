@@ -2,8 +2,8 @@ from collections import Counter
 from functools import partial
 from pathlib import PurePosixPath
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QSize, Qt, QTimer
+from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStyle,
     QTextBrowser,
+    QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -68,7 +69,6 @@ class TorrentTab(QWidget):
         self.number = number
         self.kind = str(number)
         self.window = window
-        self.links = []
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
         layout.addLayout(row)
@@ -77,7 +77,7 @@ class TorrentTab(QWidget):
         row.addWidget(self.title, 1)
         self.scan = QPushButton("Scan links")
         self.scan.setEnabled(False)
-        self.scan.clicked.connect(self.scan_links)
+        self.scan.clicked.connect(window.details.scan_links)
         row.addWidget(self.scan)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(lambda: window.details.select(number))
@@ -95,27 +95,9 @@ class TorrentTab(QWidget):
         self.files.header().setSectionResizeMode(0, QHeaderView.Stretch)
         content.addWidget(self.files)
 
-    def scan_links(self):
-        links = tuple(self.links)
-        self.window.job.start(
-            f"Scan links for {self.number}",
-            partial(scan_links, links),
-            partial(self.scanned, links),
-        )
-
-    def scanned(self, links, urls):
-        self.window.cache.store_previews(links, urls)
-        if links != tuple(self.links):
-            return
-        self.gallery.populate(urls)
-        if not urls:
-            self.window.statusBar().showMessage("No supported images", 4000)
-
     def render(self, data):
         self.scan.setEnabled(bool(data.links))
-        if self.links != data.links:
-            self.links = data.links
-            self.gallery.populate(self.window.cache.previews(self.links))
+        self.gallery.populate([])
         self.title.setText(data.title)
         self.body.setMarkdown(data.description)
         self.body.setVisible(bool(data.description))
@@ -127,8 +109,10 @@ class TorrentTab(QWidget):
 
 
 class PropertyList(QTreeWidget):
-    def __init__(self):
-        super().__init__(alternatingRowColors=True, uniformRowHeights=True)
+    def __init__(self, cache):
+        super().__init__(alternatingRowColors=True)
+        self.cache = cache
+        self.setIconSize(QSize(80, 60))
         self.setHeaderLabels(["Property", "Value"])
         self.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.setIndentation(14)
@@ -137,6 +121,30 @@ class PropertyList(QTreeWidget):
         copy = QShortcut(QKeySequence.Copy, self)
         copy.setContext(Qt.WidgetShortcut)
         copy.activated.connect(self.copy_value)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.ToolTip:
+            item = self.itemAt(event.pos())
+            if item and not item.icon(1).isNull():
+                pixmap = QPixmap()
+                pixmap.loadFromData(self.cache.thumbnail(item.text(1)))
+                preview = pixmap.scaled(
+                    self.screen().availableGeometry().size() * 0.6,
+                    Qt.KeepAspectRatio,
+                    Qt.SmoothTransformation,
+                )
+                buffer = QBuffer()
+                buffer.open(QIODevice.WriteOnly)
+                preview.save(buffer, "PNG")
+                encoded = bytes(buffer.data().toBase64()).decode("ascii")
+                QToolTip.showText(
+                    event.globalPos(),
+                    f'<img src="data:image/png;base64,{encoded}">',
+                    self.viewport(),
+                    self.visualItemRect(item),
+                )
+                return True
+        return super().viewportEvent(event)
 
     def copy_value(self):
         for item in self.selectedItems():
@@ -147,14 +155,20 @@ class PropertyList(QTreeWidget):
         item.setToolTip(1, value)
         return item
 
-    def add_group(self, label, singular, values):
+    def add_group(self, label, singular, values, *, before=None):
         if not values:
             return
-        group = self.add_value(label, str(len(values)))
+        group = QTreeWidgetItem([label, str(len(values))])
+        group.setToolTip(1, str(len(values)))
+        if before is None:
+            self.addTopLevelItem(group)
+        else:
+            self.insertTopLevelItem(self.indexOfTopLevelItem(before), group)
         for index, value in enumerate(values, 1):
             item = QTreeWidgetItem(group, [f"{singular} {index}", value])
             item.setToolTip(1, value)
         group.setExpanded(True)
+        return group
 
     def add_files(self, files):
         paths = [
@@ -198,8 +212,21 @@ class PropertyList(QTreeWidget):
                 self.add_group(label, label.removesuffix("s"), value)
             elif value:
                 self.add_value(label, value)
-        self.add_group("Links", "Link", data.links)
+        self.links = self.add_group("Links", "Link", data.links)
+        self.images = None
         self.add_files(data.files)
+
+    def add_images(self, urls):
+        QToolTip.hideText()
+        if self.images:
+            self.takeTopLevelItem(self.indexOfTopLevelItem(self.images))
+        self.images = self.add_group("Images", "Image", urls, before=self.links)
+
+    def show_image(self, index, pixmap):
+        thumbnail = pixmap.scaled(
+            self.iconSize(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        self.images.child(index).setIcon(1, QIcon(thumbnail))
 
 
 class CoverPreview(QLabel):
@@ -238,13 +265,22 @@ class DetailDock(QDockWidget):
         self.setWidget(panel)
         self.cover = CoverPreview()
         self.content.addWidget(self.cover)
-        self.properties = PropertyList()
+        self.properties = PropertyList(window.cache)
+        self.preview_job = None
+        self.previews_started = False
         self.content.addWidget(self.properties)
         self.content.setSizes([240, 380])
         self.content.hide()
         self.visibilityChanged.connect(self.load_cover)
+        self.visibilityChanged.connect(self.load_previews)
 
     def select(self, number):
+        self.stop_previews()
+        self.previews_started = False
+        current = self.window.tabs.currentWidget()
+        if isinstance(current, TorrentTab):
+            current.scan.setEnabled(False)
+        QToolTip.hideText()
         self.delay.stop()
         self.generation += 1
         self.number = number
@@ -284,6 +320,94 @@ class DetailDock(QDockWidget):
         self.cover.setVisible(bool(data.cover))
         self.content.show()
         self.load_cover()
+        self.load_previews()
+
+    def load_previews(self):
+        if not self.data or not self.data.links or self.previews_started:
+            return
+        if not self.isVisible() and not isinstance(
+            self.window.tabs.currentWidget(), TorrentTab
+        ):
+            return
+        self.previews_started = True
+        urls = self.window.cache.previews(self.data.links)
+        if urls is None:
+            self.scan_links()
+        else:
+            self.show_previews(urls)
+
+    def stop_previews(self):
+        if self.preview_job and self.preview_job.isActive():
+            self.preview_job.cancel_sequence()
+        self.preview_job = None
+
+    def start_previews(self, name, operation, receive, *, advance=None, pool=None):
+        job = Job(self, self.window.activity, background=True, pool=pool)
+        self.preview_job = job
+        job.finished.connect(job.deleteLater)
+        job.finished.connect(partial(self.preview_finished, job))
+        job.start(name, operation, receive, advance=advance)
+
+    def preview_finished(self, job):
+        if self.preview_job is job:
+            self.preview_job = None
+
+    def scan_links(self):
+        self.stop_previews()
+        self.start_previews(
+            f"Scan links for {self.number}",
+            partial(scan_links, self.data.links),
+            self.scanned,
+        )
+
+    def scanned(self, urls):
+        self.window.cache.store_previews(self.data.links, urls)
+        self.show_previews(urls)
+        if not urls:
+            self.window.statusBar().showMessage("No supported images", 4000)
+
+    def show_previews(self, urls):
+        self.properties.add_images(urls)
+        current = self.window.tabs.currentWidget()
+        if isinstance(current, TorrentTab):
+            current.gallery.populate(urls)
+        if not urls:
+            return
+        self.window.background_images.refresh()
+        pending = dict(enumerate(urls))
+        index = 0
+
+        def operation():
+            nonlocal index
+            index = next(iter(pending))
+            if isinstance(current, TorrentTab) and current.gallery.isVisible():
+                gallery = current.gallery
+                for row in pending:
+                    if gallery.visualItemRect(gallery.item(row)).intersects(
+                        gallery.viewport().rect()
+                    ):
+                        index = row
+                        break
+            done = len(urls) - len(pending)
+            url = pending.pop(index)
+            return partial(image, self.window.cache, url, self.number, done, len(urls))
+
+        def advance(result):
+            pixmap = QPixmap()
+            pixmap.loadFromData(result[0])
+            self.properties.show_image(index, pixmap)
+            if isinstance(current, TorrentTab):
+                current.gallery.display(index, pixmap)
+            if pending:
+                return operation(), 0
+
+        self.start_previews(
+            "Torrent previews",
+            operation(),
+            None,
+            advance=advance,
+            pool=self.window.activity.image_pool,
+        )
 
     def load_cover(self):
         if (

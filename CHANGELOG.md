@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added automatic gallery-dl scans for supported links when viewing torrent details. Hover over a thumbnail in the Images group to see a larger preview.
+
+### Fixed
+
+- Fixed duplicate image loads by sharing previews between the properties list and the torrent tab.
+- Prevented automatic scans when selecting torrents with the details pane hidden and no torrent tab open for the selection.
+
 ## [0.13.0] - 2026-12-18
 
 ### Added

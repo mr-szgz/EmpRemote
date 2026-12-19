@@ -5,7 +5,6 @@ from PySide6.QtCore import QObject, QTimer
 
 from .grid import TorrentBatch, TorrentGrid, fetch_cover
 from .jobs import Job
-from .torrents import TorrentTab
 
 
 class BackgroundImages(QObject):
@@ -53,16 +52,13 @@ class BackgroundImages(QObject):
             details.delay.isActive()
             or details.job.isActive()
             or details.loader.isActive()
+            or details.preview_job is not None
         ):
             return True
         for tab in self.window.tab_widgets():
             if isinstance(tab, TorrentGrid) and (
                 tab.view.loader.isActive()
                 or (tab.isVisible() and (tab.awaiting_cache or tab.cover_queue))
-            ):
-                return True
-            if isinstance(tab, TorrentTab) and (
-                tab.gallery.timer.isActive() or tab.gallery.loader.isActive()
             ):
                 return True
         return False

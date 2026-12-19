@@ -4,9 +4,9 @@ from unittest.mock import Mock
 
 import libtorrent as lt
 import pytest
-from PySide6.QtCore import QSettings, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QPushButton, QTabBar
+from PySide6.QtCore import QEvent, QSettings, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QHelpEvent
+from PySide6.QtWidgets import QApplication, QPushButton, QTabBar, QToolTip
 
 from empremote import app, auth, browser, details, status, tracker
 from empremote.cache import key
@@ -201,6 +201,74 @@ def test_file_folders_and_extension_counts(window, monkeypatch):
     clipboard.setText.assert_called_once_with(leaf.toolTip(1))
 
 
+def test_list_preview_download_and_reuse(window, qtbot, monkeypatch):
+    window.cache.clear("thumbnails", report=Mock())
+    store_fixture(window, 17, None)
+    response = Mock(status=200)
+    response.read.return_value = b"P6\n1 1\n255\nabc"
+    download = Mock(return_value=nullcontext(response))
+    monkeypatch.setattr("empremote.images.urlopen", download)
+    dock = window.details
+    dock.hide()
+    window.tabs.setCurrentWidget(window.torrents)
+    window.torrents.view.setCurrentItem(window.torrents.view.topLevelItem(0))
+    qtbot.waitUntil(lambda: dock.data is not None)
+    assert dock.preview_job is None
+    assert window.cache.previews(dock.data.links) is None
+    dock.show()
+    tree = dock.properties
+    qtbot.waitUntil(lambda: dock.data is not None and dock.preview_job is None)
+    assert not tree.images.child(0).icon(1).isNull()
+    scan = Mock()
+    monkeypatch.setattr("empremote.torrents.scan_links", scan)
+    dock.select(17)
+    qtbot.waitUntil(lambda: dock.data is not None and dock.preview_job is None)
+    assert not tree.images.child(0).icon(1).isNull()
+    scan.assert_not_called()
+    download.assert_called_once_with(SITE + "/image.jpg", timeout=20)
+
+
+def test_tab_shares_preview_loads(window, qtbot, monkeypatch):
+    from empremote import torrents
+
+    store_fixture(window, 17, None)
+    urls = [SITE + "/image.jpg", SITE + "/second.jpg"]
+    window.cache.store_previews(urls[:1], urls)
+    window.cache.store_thumbnail(urls[1], b"P6\n1 1\n255\nxyz")
+    load = Mock(wraps=torrents.image)
+    monkeypatch.setattr(torrents, "image", load)
+    window.open_torrent(17)
+    dock = window.details
+    qtbot.waitUntil(lambda: dock.data is not None and dock.preview_job is None)
+    gallery = window.tabs.currentWidget().gallery
+    assert load.call_count == len(urls)
+    for index, url in enumerate(urls):
+        assert gallery.item(index).data(Qt.UserRole) == url
+        assert not gallery.item(index).icon().isNull()
+        assert not dock.properties.images.child(index).icon(1).isNull()
+
+
+def test_leave_during_scan(window, qtbot, monkeypatch):
+    from threading import Event
+
+    started = Event()
+    release = Event()
+
+    def scan(links, *, report):
+        started.set()
+        release.wait(5)
+        return links
+
+    monkeypatch.setattr("empremote.torrents.scan_links", scan)
+    window.open_torrent(17)
+    qtbot.waitUntil(started.is_set)
+    window.tabs.setCurrentWidget(window.status_page)
+    release.set()
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert window.details.properties.topLevelItemCount() == 0
+    assert window.cache.previews([SITE + "/image.jpg"]) is None
+
+
 def test_open_without_cover(window, qtbot):
     store_fixture(window, 17, None)
     window.open_torrent(17)
@@ -251,10 +319,25 @@ def test_lookup_tabs(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: w.details.data is not None)
     assert w.cache.history(w.site()) == [(17, "Demo")]
     session.assert_not_called()
-    assert tab.gallery.isHidden()
-    tab.scan.click()
     qtbot.waitUntil(lambda: tab.gallery.count() == 1)
     qtbot.waitUntil(lambda: not tab.gallery.item(0).icon().isNull())
+    tree = w.details.properties
+    qtbot.waitUntil(lambda: w.details.preview_job is None)
+    assert tree.images.isExpanded()
+    item = tree.images.child(0)
+    assert item.text(1) == SITE + "/image.jpg"
+    assert not item.icon(1).isNull()
+    tree.scrollToItem(item)
+    pos = tree.visualItemRect(item).center()
+    viewport = tree.viewport()
+    QApplication.sendEvent(
+        viewport, QHelpEvent(QEvent.ToolTip, pos, viewport.mapToGlobal(pos))
+    )
+    assert QToolTip.text().startswith('<img src="data:image/png;base64,')
+    QToolTip.hideText()
+    tab.scan.click()
+    qtbot.waitUntil(lambda: w.details.preview_job is None)
+    assert tree.images.childCount() == 1
     assert not hasattr(w.details, "gallery")
     assert w.details.properties.topLevelItem(0).text(1) == "17"
     w.tabs.tabBar().moveTab(w.tabs.indexOf(tab), 0)

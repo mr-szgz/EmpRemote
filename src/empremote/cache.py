@@ -288,13 +288,12 @@ class Cache(QObject):
 
     def previews(self, links):
         with self.db.cursor() as db:
-            return [
-                url
-                for (url,) in db.execute(
-                    "SELECT unnest(urls) FROM previews WHERE source=? AND fetched>now()-? * INTERVAL '1 minute'",
-                    [key(json.dumps(links)), self.minutes],
-                ).fetchall()
-            ]
+            row = db.execute(
+                "SELECT urls FROM previews WHERE source=? AND fetched>now()-? * INTERVAL '1 minute'",
+                [key(json.dumps(links)), self.minutes],
+            ).fetchone()
+            if row is not None:
+                return row[0]
 
     def measure(self, *, report):
         stats = {}
