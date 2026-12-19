@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-19
+
 ### Added
 
 - Added a Launch button beside Sign In to open the selected tracker in the default browser.
