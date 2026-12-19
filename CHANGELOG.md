@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-19
+
 ### Added
 
 - Added a Top 10 tab with selectable torrent rankings and Top 100, 250, and 500 views that share indexed details.

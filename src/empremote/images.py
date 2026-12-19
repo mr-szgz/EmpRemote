@@ -26,7 +26,9 @@ _downloads_lock = Lock()
 def encode_image(source, preset):
     limit, quality = IMAGE_PRESETS[preset]
     if max(source.width(), source.height()) > limit:
-        source = source.scaled(limit, limit, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        source = source.scaled(
+            limit, limit, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
     buffer = QBuffer()
     buffer.open(QIODevice.WriteOnly)
     saved = source.save(buffer, "WEBP", quality)
