@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed “Preview link lifetime” to “Reuse image link scans for” in Settings and added a tooltip explaining when links are rescanned.
+
 ## [0.37.0] - 2026-12-19
 
 ### Added

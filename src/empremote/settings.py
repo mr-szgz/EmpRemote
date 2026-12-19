@@ -115,7 +115,11 @@ class Settings(QWidget):
             ages.addRow("DuckDB memory limit", self.memory)
         self.age = QSpinBox(minimum=1, maximum=525600, suffix=" min")
         self.age.setMaximumWidth(145)
-        ages.addRow("Preview link lifetime", self.age)
+        self.age.setToolTip(
+            "After this time, the next request for linked images rescans the torrent’s "
+            "description links. Downloaded images stay cached."
+        )
+        ages.addRow("Reuse image link scans for", self.age)
         form.addLayout(ages)
         self.table = QWidget()
         form.addWidget(self.table)
