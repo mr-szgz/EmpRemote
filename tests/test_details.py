@@ -3379,7 +3379,7 @@ def test_poster_backfill(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])
 def test_related_navigation(window, qtbot, monkeypatch, mode):
-    def lookup(cache, site, number, *, report):
+    def lookup(cache, site, number, *, report, refresh=False):
         return details.Details(number, str(number), None, {"Tags": []}, [], "", [])
 
     monkeypatch.setattr("empremote.torrents.lookup", lookup)
@@ -3464,3 +3464,142 @@ def test_related_navigation(window, qtbot, monkeypatch, mode):
     cache.clear("thumbnails", report=Mock())
     assert window.related.count(200) == 0
     assert not group()
+
+
+def test_typed_details_upgrade(tmp_path):
+    import json
+
+    import duckdb
+
+    from empremote.models import NO_ARTWORK
+
+    path = tmp_path / "old.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("""CREATE TABLE details(site VARCHAR,id BIGINT,payload VARCHAR,
+                   fetched TIMESTAMP, PRIMARY KEY(site,id))""")
+        db.execute("CREATE TABLE torrent_files(source VARCHAR PRIMARY KEY,data BLOB)")
+        db.execute(
+            "INSERT INTO torrent_files VALUES (?,?)", [key(SITE + "/a"), torrent_file()]
+        )
+        db.executemany(
+            "INSERT INTO details VALUES (?,?,?,now())",
+            [
+                (
+                    SITE,
+                    1,
+                    json.dumps(
+                        {
+                            "properties": {
+                                "Tags": ["z", "a", "z", ""],
+                                "Uploaded": "Yesterday",
+                            },
+                            "cover": NO_ARTWORK,
+                        }
+                    ),
+                ),
+                (SITE, 2, json.dumps({"properties": {"Tags": []}, "cover": ""})),
+                (SITE, 3, "{}"),
+                (
+                    "https://other.invalid",
+                    1,
+                    json.dumps({"properties": {"Tags": ["other"]}}),
+                ),
+            ],
+        )
+
+    def compare(cache):
+        expected = cache.db.execute(
+            """
+            SELECT id,json_extract(payload,'$.properties.Tags')::VARCHAR[],
+                   nullif(json_extract_string(payload,'$.cover'),?),
+                   json_extract_string(payload,'$.properties.Uploaded')
+            FROM details WHERE site=? ORDER BY id""",
+            [NO_ARTWORK, SITE],
+        ).fetchall()
+        assert sorted(cache.grid_details(SITE, [1, 2, 3])) == expected
+        counts = cache.db.execute(
+            """
+            SELECT tag,count(*) FROM (
+                SELECT unnest(list_distinct(json_extract(payload,'$.properties.Tags')::VARCHAR[])) tag
+                FROM details WHERE site=?
+            ) WHERE tag <> '' GROUP BY tag""",
+            [SITE],
+        ).fetchall()
+        assert cache.tag_counts(SITE) == dict(counts)
+
+    for _ in range(2):
+        cache = app.Cache(path)
+        compare(cache)
+        assert cache.tag_counts(SITE) == {"z": 1, "a": 1}
+        cache.db.close()
+    cache = app.Cache(path)
+    cache.store_details(SITE, 1, {"properties": {"Tags": ["x", "x"]}, "cover": "img"})
+    compare(cache)
+    assert cache.tag_counts(SITE) == {"x": 1}
+    cache.store_sources(SITE, [tracker.Torrent("Demo", "1 KiB", "5", "2", "/a", "", 1)])
+    data = details.lookup(cache, SITE, 1, report=Mock())
+    assert data.title == "Demo Unicode ✓"
+    assert cache.detail_source(SITE, 1)[3] is not None
+    compare(cache)
+    cache.clear("details", report=Mock())
+    compare(cache)
+    assert cache.grid_details(SITE, [1]) == []
+    cache.db.close()
+
+
+def test_cached_details_concurrent_restart_and_refresh(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "cached.duckdb"
+    cache = app.Cache(path)
+    row = tracker.Torrent("Demo", "1 KiB", "5", "2", "/file", "", 17)
+    cache.store_sources(SITE, [row])
+    source = key(SITE + row.download)
+    cache.store_torrent_by_key(source, torrent_file())
+    parse = Mock(wraps=details.torrent_details)
+    monkeypatch.setattr(details, "torrent_details", parse)
+
+    def read(_):
+        return details.lookup(cache, SITE, 17, report=Mock())
+
+    with ThreadPoolExecutor(4) as pool:
+        result = list(pool.map(read, range(8)))
+    assert all(r == result[0] for r in result)
+    parse.assert_called_once()
+    cache.db.close()
+    cache = app.Cache(path)
+    row.snatched = True
+    row.grabbed = False
+    row.seeds = "19"
+    row.peers = "7"
+    cache.store_sources(SITE, [row])
+    with monkeypatch.context() as m:
+        blocked = Mock(side_effect=AssertionError)
+        m.setattr(details, "torrent_bytes", blocked)
+        m.setattr(cache, "store_details", blocked)
+        m.setattr(details.lt, "load_torrent_buffer", blocked)
+        hit = read(0)
+        assert hit.properties == result[0].properties | {
+            "Grabbed": "No",
+            "Snatched": "Yes",
+            "Seeders": "19",
+            "Leechers": "7",
+        }
+        hit.properties["Bookmarked"] = "Yes"
+        assert "Bookmarked" not in read(0).properties
+        blocked.assert_not_called()
+        parse.assert_called_once()
+    details.lookup(cache, SITE, 17, report=Mock(), refresh=True)
+    assert parse.call_count == 2
+    row.download = "/new"
+    cache.store_sources(SITE, [row])
+    read(0)
+    assert parse.call_count == 3
+    changed = lt.bdecode(torrent_file())
+    changed[b"metadata"][b"title"] = b"New title"
+    cache.store_torrent_by_key(source, lt.bencode(changed))
+    assert read(0).title == "New title"
+    assert parse.call_count == 4
+    cache.clear("torrent_files", report=Mock())
+    assert cache.detail_source(SITE, 17)[3] is None
+    cache.db.close()

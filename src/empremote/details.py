@@ -1,5 +1,7 @@
+import json
 import re
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakValueDictionary
@@ -51,23 +53,28 @@ _lookups = WeakValueDictionary()
 _lookups_lock = Lock()
 
 
-def lookup(cache, site, number, *, report):
-    result = read_torrent(cache, site, number, report)
+def lookup(cache, site, number, *, report, refresh=False):
+    result = read_torrent(cache, site, number, report, refresh=refresh)
     if result is not None:
         return result[0]
 
 
-def read_torrent(cache, site, number, report):
+def read_torrent(cache, site, number, report, *, refresh=False):
     with _lookups_lock:
         lock = _lookups.setdefault((site, number), Lock())
     with lock:
         if stop_requested():
             return
-        entry = cache.torrent_source(site, number)
+        entry = cache.detail_source(site, number)
         if entry is None:
             report(f"Skipped torrent {number} (no download link)")
             return
-        source, item = entry
+        source, item, listing, parsed = entry
+        if parsed is not None and not refresh:
+            details = Details(**json.loads(parsed))
+            update_listing(details.properties, item)
+            report(f"Cached torrent details {number}")
+            return details, True
         result = torrent_bytes(cache, site, number, source, item, report)
         if result is None or stop_requested():
             return
@@ -80,7 +87,9 @@ def read_torrent(cache, site, number, report):
                 f"Skipped torrent {number} (invalid metadata, {type(error).__name__})"
             )
             return
-        cache.store_details(site, number, asdict(details))
+        cache.store_details(
+            site, number, asdict(details), listing=listing, digest=sha256(data).digest()
+        )
         return details, cached
 
 
@@ -118,14 +127,8 @@ def torrent_details(data, site, number, item):
         "ID": str(number),
         "Size": file_size(layout.size_on_disk()),
         "Tags": [tag.decode() for tag in metadata[b"taglist"]],
-        "Grabbed": STATUS_LABELS[item.grabbed if item is not None else None],
-        "Snatched": STATUS_LABELS[item.snatched if item is not None else None],
     }
-    if item is not None:
-        properties["Seeders"] = item.seeds
-        properties["Leechers"] = item.peers
-        if item.uploaded:
-            properties["Uploaded"] = item.uploaded
+    update_listing(properties, item)
     return Details(
         number,
         metadata[b"title"].decode(),
@@ -135,6 +138,16 @@ def torrent_details(data, site, number, item):
         description_markdown(description),
         files,
     )
+
+
+def update_listing(properties, item):
+    properties["Grabbed"] = STATUS_LABELS[item.grabbed if item is not None else None]
+    properties["Snatched"] = STATUS_LABELS[item.snatched if item is not None else None]
+    if item is not None:
+        properties["Seeders"] = item.seeds
+        properties["Leechers"] = item.peers
+        if item.uploaded:
+            properties["Uploaded"] = item.uploaded
 
 
 def index_detail(cache, site, number, index, total, *, report):

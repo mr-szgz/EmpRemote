@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-19
+
+### Changed
+
+- Sped up tag counts and torrent grid lookups by storing tags, cover URLs and upload dates separately. Existing caches upgrade locally on first use without downloading torrents again.
+- Reused parsed Torrent Details for unchanged listings and files while keeping tracker status and peer counts current. Refresh still reads the torrent file again.
+
 ## [0.32.0] - 2026-12-19
 
 ### Added

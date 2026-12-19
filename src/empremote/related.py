@@ -47,11 +47,10 @@ def read_posters(cache, site, numbers):
     with cache.db.cursor() as db:
         rows = db.execute(
             """
-            SELECT s.id, coalesce(p.url,
-                                  json_extract_string(d.payload,'$.cover')),
+            SELECT s.id, coalesce(p.url, d.cover),
                    json_extract_string(s.payload,'$.title'), json_extract_string(s.payload,'$.size'),
-                   json_extract_string(d.payload,'$.properties.Tags')
-            FROM torrent_sources s LEFT JOIN details d USING (site,id)
+                   d.tags
+            FROM torrent_sources s LEFT JOIN detail_metadata d USING (site,id)
             LEFT JOIN poster_urls p USING (site,id)
             WHERE s.site=? AND s.payload IS NOT NULL
               AND s.id IN (SELECT unnest(?))
@@ -66,7 +65,7 @@ def read_posters(cache, site, numbers):
             if size:
                 label += f" ({size})"
             if tags:
-                resolution = re.search(r"(?i)\b(?:\d{3,4}p|[48]k)\b", tags)
+                resolution = re.search(r"(?i)\b(?:\d{3,4}p|[48]k)\b", " ".join(tags))
                 if resolution and resolution[0].lower() not in title.lower():
                     label += " " + resolution[0]
             covers[n] = url, label

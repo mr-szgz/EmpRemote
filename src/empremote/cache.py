@@ -28,6 +28,13 @@ def key(url):
     return sha256(url.encode()).hexdigest()
 
 
+def listing_key(source, item):
+    fields = [source]
+    if item is not None:
+        fields.extend((item.download, item.cover, item.uploaded))
+    return sha256(json.dumps(fields).encode()).digest()
+
+
 # Payload sizes exclude DuckDB indexes and unused storage blocks.
 CACHES = {
     "thumbnails": ("Images", "octet_length(data)"),
@@ -109,7 +116,22 @@ class Cache(QObject):
                 site VARCHAR, id BIGINT, source VARCHAR, payload VARCHAR, PRIMARY KEY(site,id)
             );
         """)
-        if ("poster_urls",) not in self.db.execute("SHOW TABLES").fetchall():
+        tables = self.db.execute("SHOW TABLES").fetchall()
+        if "digest" not in self.db.table("torrent_files").columns:
+            self.db.execute("ALTER TABLE torrent_files ADD COLUMN digest BLOB")
+        if ("detail_metadata",) not in tables:
+            self.db.execute("""
+                CREATE TABLE detail_metadata (
+                    site VARCHAR, id BIGINT, tags VARCHAR[], cover VARCHAR, uploaded VARCHAR,
+                    listing_key BLOB, file_digest BLOB, PRIMARY KEY(site,id)
+                );
+                INSERT INTO detail_metadata (site,id,tags,cover,uploaded)
+                SELECT site,id,json_extract(payload,'$.properties.Tags')::VARCHAR[],
+                       json_extract_string(payload,'$.cover'),
+                       json_extract_string(payload,'$.properties.Uploaded')
+                FROM details;
+            """)
+        if ("poster_urls",) not in tables:
             self.db.execute("""
                 CREATE TABLE poster_urls (
                     site VARCHAR, id BIGINT, url VARCHAR, PRIMARY KEY(site,id)
@@ -235,6 +257,25 @@ class Cache(QObject):
         source, payload = row
         return source, Torrent(**json.loads(payload)) if payload is not None else None
 
+    def detail_source(self, site, number):
+        with self.db.cursor() as db:
+            row = db.execute(
+                """
+                SELECT s.source, s.payload, m.listing_key, d.payload
+                FROM torrent_sources s
+                LEFT JOIN torrent_files f ON f.source=s.source
+                LEFT JOIN detail_metadata m ON m.site=s.site AND m.id=s.id AND m.file_digest=f.digest
+                LEFT JOIN details d ON d.site=m.site AND d.id=m.id
+                WHERE s.site=? AND s.id=?
+            """,
+                [site, number],
+            ).fetchone()
+        if row is not None:
+            source, payload, saved, parsed = row
+            item = Torrent(**json.loads(payload)) if payload is not None else None
+            current = listing_key(source, item)
+            return source, item, current, parsed if saved == current else None
+
     def thumbnail(self, url):
         with self.db.cursor() as db:
             row = db.execute(
@@ -265,15 +306,24 @@ class Cache(QObject):
     def torrent_by_key(self, source):
         with self.db.cursor() as db:
             row = db.execute(
-                "SELECT data FROM torrent_files WHERE source=?", [source]
+                "SELECT data, digest FROM torrent_files WHERE source=?", [source]
             ).fetchone()
             if row:
-                return row[0]
+                data, digest = row
+                # Fingerprint pre-upgrade files only on their first byte read.
+                if digest is None:
+                    with self.write_lock:
+                        db.execute(
+                            "UPDATE torrent_files SET digest=? WHERE source=? AND digest IS NULL AND data=?",
+                            [sha256(data).digest(), source, data],
+                        )
+                return data
 
     def store_torrent_by_key(self, source, data):
         with self.write_lock, self.db.cursor() as db:
             db.execute(
-                "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [source, data]
+                "INSERT OR REPLACE INTO torrent_files VALUES (?,?,?)",
+                [source, data, sha256(data).digest()],
             )
 
     def discard_torrent(self, source):
@@ -364,8 +414,8 @@ class Cache(QObject):
             rows = db.execute(
                 """
                 SELECT tag, count(*) FROM (
-                    SELECT unnest(list_distinct(json_extract(payload, '$.properties.Tags')::VARCHAR[])) AS tag
-                    FROM details WHERE site=?
+                    SELECT unnest(list_distinct(tags)) AS tag
+                    FROM detail_metadata WHERE site=?
                 ) WHERE tag <> '' GROUP BY tag
             """,
                 [site],
@@ -376,10 +426,8 @@ class Cache(QObject):
         with self.db.cursor() as db:
             return db.execute(
                 """
-                SELECT id, json_extract(payload,'$.properties.Tags')::VARCHAR[],
-                       nullif(json_extract_string(payload,'$.cover'), ?),
-                       json_extract_string(payload,'$.properties.Uploaded')
-                FROM details WHERE site=? AND id IN (SELECT unnest(?))
+                SELECT id, tags, nullif(cover, ?), uploaded
+                FROM detail_metadata WHERE site=? AND id IN (SELECT unnest(?))
             """,
                 [NO_ARTWORK, site, numbers],
             ).fetchall()
@@ -468,12 +516,27 @@ class Cache(QObject):
                 )
             db.commit()
 
-    def store_details(self, site, number, data):
+    def store_details(self, site, number, data, *, listing=None, digest=None):
+        properties = data.get("properties", {})
         with self.write_lock, self.db.cursor() as db:
+            db.begin()
             db.execute(
                 "INSERT OR REPLACE INTO details VALUES (?,?,?,now())",
                 [site, number, json.dumps(data)],
             )
+            db.execute(
+                "INSERT OR REPLACE INTO detail_metadata VALUES (?,?,?,?,?,?,?)",
+                [
+                    site,
+                    number,
+                    properties.get("Tags"),
+                    data.get("cover"),
+                    properties.get("Uploaded"),
+                    listing,
+                    digest,
+                ],
+            )
+            db.commit()
         if "properties" in data:
             self.tags_changed.emit(site, number, data["properties"]["Tags"])
         self.posters_changed.emit(site, [number])
@@ -552,6 +615,8 @@ class Cache(QObject):
                     db.execute(f"DELETE FROM {name}")
                 if name == "bookmarks":
                     db.execute("DELETE FROM bookmark_accounts")
+                if name == "details":
+                    db.execute("DELETE FROM detail_metadata")
                 if name == "thumbnails":
                     db.execute("DELETE FROM poster_hashes")
                 report(f"Clearing {label.lower()}", index, len(tables))

@@ -267,7 +267,7 @@ class TorrentTab(QWidget):
         self.scan.clicked.connect(window.details.scan_links)
         row.addWidget(self.scan)
         refresh = QPushButton("Refresh")
-        refresh.clicked.connect(lambda: window.details.select(number))
+        refresh.clicked.connect(lambda: window.details.select(number, refresh=True))
         row.addWidget(refresh)
         content = QSplitter(Qt.Vertical)
         layout.addWidget(content)
@@ -587,7 +587,8 @@ class DetailDock(QDockWidget):
             font.setUnderline(True)
             item.setFont(1, font)
 
-    def select(self, number):
+    def select(self, number, *, refresh=False):
+        self.refresh_requested = refresh
         self.stop_previews()
         self.previews_started = False
         current = self.window.tabs.currentWidget()
@@ -613,6 +614,7 @@ class DetailDock(QDockWidget):
                     self.window.cache,
                     self.window.site(),
                     self.number,
+                    refresh=self.refresh_requested,
                 ),
                 partial(self.receive, self.generation),
             )
