@@ -71,6 +71,8 @@ class CoverDelegate(QStyledItemDelegate):
     def __init__(self, view, window):
         super().__init__(view)
         self.is_bookmarked = window.is_bookmarked
+        self.related = window.related
+        self.related.changed.connect(view.viewport().update)
 
     def sizeHint(self, option, index):
         icon = index.data(Qt.DecorationRole)
@@ -108,6 +110,22 @@ class CoverDelegate(QStyledItemDelegate):
             painter.save()
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.drawPixmap(target, pixmap)
+            count = self.related.count(index.data(Qt.UserRole).number)
+            if count:
+                painter.setRenderHint(QPainter.Antialiasing)
+                font = painter.font()
+                font.setBold(True)
+                painter.setFont(font)
+                metrics = painter.fontMetrics()
+                badge = target.adjusted(5, 5, 0, 0)
+                badge.setHeight(metrics.height() + 4)
+                badge.setWidth(
+                    max(badge.height(), metrics.horizontalAdvance(str(count)) + 10)
+                )
+                painter.setBrush(QColor("#183956"))
+                painter.setPen(QColor("white"))
+                painter.drawRoundedRect(badge, 6, 6)
+                painter.drawText(badge, Qt.AlignCenter, str(count))
             painter.restore()
         if self.is_bookmarked(index.data(Qt.UserRole).number):
             bounds = target if icon else rect

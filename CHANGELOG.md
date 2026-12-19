@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-19
+
+### Added
+
+- Added Related Torrents to Torrent Details and a match count on covers in Grid and Masonry. Select a related title to jump to it or open it in a temporary grid when the current view excludes it.
+- Added local poster matching for possible alternate releases on the same tracker. EmpRemote indexes cached primary covers in the background without downloading them again. Linked gallery images are excluded and releases stay separate.
+
 ## [0.31.0] - 2026-12-19
 
 ### Added

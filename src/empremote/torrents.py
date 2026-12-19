@@ -544,6 +544,8 @@ class DetailDock(QDockWidget):
         self.cover = CoverPreview()
         self.content.addWidget(self.cover)
         self.properties = PropertyList(window.cache, window.settings)
+        self.properties.itemClicked.connect(self.follow_related)
+        window.related.changed.connect(self.update_related)
         window.bookmarks_changed.connect(self.update_bookmark)
         window.cache.statuses_changed.connect(self.update_statuses)
         self.preview_job = None
@@ -553,6 +555,37 @@ class DetailDock(QDockWidget):
         self.content.hide()
         self.visibilityChanged.connect(self.load_cover)
         self.visibilityChanged.connect(self.load_previews)
+
+    def follow_related(self, item, column):
+        number = item.data(1, Qt.UserRole)
+        if number is not None:
+            self.window.jump_related(number)
+
+    def update_related(self):
+        if self.data is None:
+            return
+        related = self.window.related
+        numbers = sorted(related.matches(self.number))
+        tree = self.properties
+        labels = [related.records[n][2] for n in numbers]
+        if self.related_rows == (numbers, labels):
+            return
+        self.related_rows = numbers, labels
+        for group in tree.findItems("Related Torrents", Qt.MatchExactly):
+            tree.takeTopLevelItem(tree.indexOfTopLevelItem(group))
+        group = tree.add_group(
+            "Related Torrents",
+            "Torrent",
+            labels,
+            before=tree.links,
+        )
+        for index, number in enumerate(numbers):
+            item = group.child(index)
+            item.setData(1, Qt.UserRole, number)
+            item.setForeground(1, tree.palette().link())
+            font = item.font(1)
+            font.setUnderline(True)
+            item.setFont(1, font)
 
     def select(self, number):
         self.stop_previews()
@@ -604,6 +637,8 @@ class DetailDock(QDockWidget):
         if data.cover:
             data.properties["Orientation"] = ""
         self.properties.populate(data, show_title=not in_tab)
+        self.related_rows = None
+        self.update_related()
         self.cover.setVisible(bool(data.cover))
         self.content.show()
         self.load_cover()

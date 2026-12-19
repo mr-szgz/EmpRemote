@@ -43,6 +43,9 @@ CACHES = {
 
 
 class Cache(QObject):
+    posters_changed = Signal(str, object)
+    thumbnail_changed = Signal(str)
+    posters_cleared = Signal()
     sources_changed = Signal()
     statuses_changed = Signal(str, object)
     tags_changed = Signal(str, int, object)
@@ -79,6 +82,7 @@ class Cache(QObject):
                 site VARCHAR,id BIGINT,payload VARCHAR,fetched TIMESTAMP,PRIMARY KEY(site,id)
             );
             CREATE TABLE IF NOT EXISTS thumbnails (source VARCHAR PRIMARY KEY, data BLOB);
+            CREATE TABLE IF NOT EXISTS poster_hashes (source VARCHAR PRIMARY KEY, fingerprint BLOB);
             CREATE TABLE IF NOT EXISTS torrent_files (source VARCHAR PRIMARY KEY, data BLOB);
             CREATE TABLE IF NOT EXISTS torrents (
                 account VARCHAR, id BIGINT, title VARCHAR, size VARCHAR,
@@ -105,6 +109,15 @@ class Cache(QObject):
                 site VARCHAR, id BIGINT, source VARCHAR, payload VARCHAR, PRIMARY KEY(site,id)
             );
         """)
+        if ("poster_urls",) not in self.db.execute("SHOW TABLES").fetchall():
+            self.db.execute("""
+                CREATE TABLE poster_urls (
+                    site VARCHAR, id BIGINT, url VARCHAR, PRIMARY KEY(site,id)
+                );
+                INSERT INTO poster_urls
+                SELECT site,id,json_extract_string(payload,'$.cover') FROM torrent_sources
+                WHERE json_extract_string(payload,'$.cover') <> '';
+            """)
 
     def set_memory_limit(self, gib):
         with self.write_lock, self.db.cursor() as db:
@@ -137,6 +150,16 @@ class Cache(QObject):
                 ],
             )
 
+            # Table listings omit the cover (""). Only artwork-bearing listings
+            # can replace an existing association or declare no artwork (None).
+            posters = {n: row.cover for n, row in sources.items() if row.cover != ""}
+            if posters:
+                db.execute(
+                    """INSERT INTO poster_urls SELECT ?, unnest(?), unnest(?)
+                       ON CONFLICT (site,id) DO UPDATE SET url=excluded.url
+                       WHERE poster_urls.url IS DISTINCT FROM excluded.url""",
+                    [site, list(posters), list(posters.values())],
+                )
         statuses = {
             number: (row.snatched, row.grabbed)
             for number, row in sources.items()
@@ -145,6 +168,7 @@ class Cache(QObject):
         if statuses:
             self.statuses_changed.emit(site, statuses)
         self.sources_changed.emit()
+        self.posters_changed.emit(site, list(sources))
 
     def missing_covers(self, site, *, report):
         with self.db.cursor() as db:
@@ -235,6 +259,8 @@ class Cache(QObject):
             db.execute(
                 "INSERT OR REPLACE INTO thumbnails VALUES (?,?)", [key(url), data]
             )
+            db.execute("DELETE FROM poster_hashes WHERE source=?", [key(url)])
+        self.thumbnail_changed.emit(url)
 
     def torrent_by_key(self, source):
         with self.db.cursor() as db:
@@ -450,6 +476,7 @@ class Cache(QObject):
             )
         if "properties" in data:
             self.tags_changed.emit(site, number, data["properties"]["Tags"])
+        self.posters_changed.emit(site, [number])
 
     def history(self, site):
         with self.db.cursor() as cursor:
@@ -520,10 +547,13 @@ class Cache(QObject):
                 label = CACHES[name][0]
                 if name == "torrent_sources":
                     db.execute("UPDATE torrent_sources SET payload=NULL")
+                    db.execute("DELETE FROM poster_urls")
                 else:
                     db.execute(f"DELETE FROM {name}")
                 if name == "bookmarks":
                     db.execute("DELETE FROM bookmark_accounts")
+                if name == "thumbnails":
+                    db.execute("DELETE FROM poster_hashes")
                 report(f"Clearing {label.lower()}", index, len(tables))
             if table in (None, "torrent_sources", "torrent_files"):
                 # Keep the ID-to-file association for as long as the file exists.
@@ -534,6 +564,8 @@ class Cache(QObject):
             db.commit()
         if "details" in tables:
             self.tags_cleared.emit()
+        if {"torrent_sources", "details", "thumbnails"}.intersection(tables):
+            self.posters_cleared.emit()
         if table in (None, "torrent_sources", "torrent_files", "details", "thumbnails"):
             self.sources_changed.emit()
         return self.measure(report=report)

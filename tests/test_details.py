@@ -3317,3 +3317,150 @@ def test_parallel_fetch_reset_and_shared_cover(window, qtbot, monkeypatch):
     request.assert_called_once()
     assert page.view.item(0).icon().isNull()
     assert "[Fetch Images] Cancelled" in window.activity.log.toPlainText()
+
+
+def poster_bytes(width, quality, reverse=False):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    image = QImage(width, width * 2, QImage.Format_RGB32)
+    image.fill(QColor("#192742"))
+    painter = QPainter(image)
+    painter.scale(width / 200, width / 200)
+    painter.setBrush(QColor("#e88328"))
+    painter.setPen(Qt.NoPen)
+    painter.drawEllipse(10 if reverse else 70, 35, 118, 150)
+    painter.fillRect(14, 210, 120, 55, QColor("#eadfda"))
+    painter.fillRect(20, 318, 160, 28, QColor("#26b69c"))
+    painter.end()
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    assert image.save(buffer, "JPEG", quality)
+    return bytes(buffer.data())
+
+
+def test_poster_backfill(tmp_path, monkeypatch):
+    from empremote import related
+    from empremote.models import NO_ARTWORK
+
+    path = tmp_path / "posters.duckdb"
+    cache = app.Cache(path)
+    rows = [
+        tracker.Torrent(str(n), "1 GiB", "2", "0", f"/get/{n}", SITE + suffix, n)
+        for n, suffix in enumerate(["/a", "/b", "/c", NO_ARTWORK, "/a"], 1)
+    ]
+    cache.store_sources(SITE, rows)
+    for n in (1, 3):
+        cache.store_details(SITE, n, {"links": [SITE + "/gallery"]})
+    cache.store_thumbnail(SITE + "/a", poster_bytes(400, 95))
+    cache.store_thumbnail(SITE + "/b", poster_bytes(137, 42))
+    cache.store_thumbnail(SITE + "/c", poster_bytes(400, 90, True))
+    cache.store_thumbnail(SITE + NO_ARTWORK, poster_bytes(400, 95))
+    cache.store_thumbnail(SITE + "/gallery", poster_bytes(400, 95))
+    cache.db.execute("DROP TABLE poster_urls")
+    cache.db.execute("DROP TABLE poster_hashes")
+    cache.db.close()
+    cache = app.Cache(path)
+    records = related.read_posters(cache, SITE, list(related.poster_ids(cache, SITE)))
+    assert set(records) == {1, 2, 3, 5}
+    assert records[1][1] == records[5][1]
+    assert related.similar(records[1][1], records[2][1])
+    assert not related.similar(records[1][1], records[3][1])
+    assert cache.db.execute("SELECT count(*) FROM poster_hashes").fetchone() == (3,)
+    cache.db.close()
+    monkeypatch.setattr(related, "fingerprint", Mock(side_effect=AssertionError))
+    cache = app.Cache(path)
+    assert (
+        related.read_posters(cache, SITE, list(related.poster_ids(cache, SITE)))
+        == records
+    )
+    cache.db.close()
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_related_navigation(window, qtbot, monkeypatch, mode):
+    def lookup(cache, site, number, *, report):
+        return details.Details(number, str(number), None, {"Tags": []}, [], "", [])
+
+    monkeypatch.setattr("empremote.torrents.lookup", lookup)
+    cache = window.cache
+    site = window.site()
+    page = app.Collage(window)
+    window.add_closable(page, "Test")
+    window.tabs.setCurrentWidget(page)
+    page.layout_mode.setCurrentText(mode)
+    listing = grid_listing(window, range(100, 201))
+    for row in listing.rows:
+        row.title = f"Middle {row.number}"
+    first, last = listing.rows[0], listing.rows[-1]
+    first.title = "A 720p"
+    last.title = "Z 1080p"
+    first.cover = SITE + "/a"
+    last.cover = SITE + "/b"
+    cache.store_thumbnail(first.cover, poster_bytes(400, 95))
+    cache.store_thumbnail(last.cover, poster_bytes(512, 90))
+    page.render(listing)
+    page.sort_order.setCurrentText("Title A–Z")
+    page.view.setCurrentItem(page.view.numbers[100])
+    tree = window.details.properties
+
+    def group():
+        return tree.findItems("Related Torrents", Qt.MatchExactly)
+
+    qtbot.waitUntil(lambda: bool(group()))
+    assert group()[0].text(1) == "1"
+    assert "Z 1080p (1 GiB)" in group()[0].child(0).text(1)
+    assert window.related.matches(200) == {100}
+    other = grid_listing(window, [201]).rows[0]
+    other.cover = first.cover
+    cache.store_sources("https://other.invalid", [other])
+    cache.store_sources(site, [first, other])
+    qtbot.waitUntil(lambda: group()[0].text(1) == "2")
+    assert window.related.matches(201) == {100, 200}
+    assert [window.related.count(n) for n in (100, 200, 201)] == [2, 2, 2]
+    assert window.related.count(101) == 0
+    assert page.view.covers.masonry == (mode == "Masonry")
+    tile = page.view.visualItemRect(page.view.numbers[100])
+    painted = page.view.viewport().grab(tile).toImage()
+    assert any(
+        painted.pixelColor(x, y).name() == "#183956"
+        for y in range(30)
+        for x in range(painted.width())
+    )
+    assert 200 not in page.view.visible_numbers()
+
+    def click(number):
+        child = next(
+            group()[0].child(i)
+            for i in range(group()[0].childCount())
+            if group()[0].child(i).data(1, Qt.UserRole) == number
+        )
+        tree.scrollToItem(child)
+        qtbot.mouseClick(
+            tree.viewport(), Qt.LeftButton, pos=tree.visualItemRect(child).center()
+        )
+        assert window.details.number == number
+        assert not group()
+        qtbot.waitUntil(lambda: bool(group()))
+
+    click(200)
+    assert 200 in page.view.visible_numbers()
+    assert page.sort_order.currentText() == "Title A–Z"
+    page.title_filter.setText("1080p")
+    qtbot.waitUntil(lambda: page.view.numbers[100].isHidden())
+    click(100)
+    assert page.title_filter.text() == "1080p"
+    assert window.tabs.currentWidget() is not page
+    click(201)
+    assert 201 in window.tabs.currentWidget().view.visible_numbers()
+    cache.store_thumbnail(last.cover, poster_bytes(400, 90, True))
+    qtbot.waitUntil(lambda: window.related.matches(201) == {100})
+    assert group()[0].text(1) == "1"
+    first.cover = last.cover
+    cache.store_sources(site, [first])
+    qtbot.waitUntil(lambda: not group())
+    assert window.related.count(201) == 0
+    assert window.related.matches(200) == {100}
+    cache.clear("thumbnails", report=Mock())
+    assert window.related.count(200) == 0
+    assert not group()

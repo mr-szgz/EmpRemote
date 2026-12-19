@@ -11,6 +11,7 @@ import qt_themes
 from PySide6.QtCore import (
     QEvent,
     QEventLoop,
+    QItemSelectionModel,
     QLockFile,
     QSettings,
     Qt,
@@ -49,6 +50,7 @@ from .browser import SITE, login
 from .cache import DEFAULT_MEMORY_GIB, Cache, cache_path
 from .grid import Browser, TorrentGrid, button
 from .jobs import Job
+from .related import Related
 from .settings import SessionSettings, Settings
 from .status import Status
 from .tags import TagsDock
@@ -857,6 +859,7 @@ class Window(QMainWindow):
         self.host = QComboBox(editable=True)
         self.host.addItems([SITE, "https://www.emparadise.rs"])
         self.host.setCurrentText(self.settings.value("site", SITE))
+        self.related = Related(self)
         row.addWidget(self.host, 1)
         button(row, "Sign In", self.sign_in).setEnabled(not NO_PROFILE)
         button(row, "Launch", lambda: QDesktopServices.openUrl(QUrl(self.site())))
@@ -1107,6 +1110,29 @@ class Window(QMainWindow):
                 job.finished.connect(partial(self.dispose_tab, tab))
                 return
         tab.deleteLater()
+
+    def jump_related(self, number):
+        page = self.tabs.currentWidget()
+        if isinstance(page, TorrentGrid) and number in page.deferred:
+            page.finish_rows()
+        if (
+            not isinstance(page, TorrentGrid)
+            or number not in page.view.numbers
+            or page.view.numbers[number].isHidden()
+        ):
+            _, row = self.cache.torrent_source(self.site(), number)
+            origin = page.parent_kind if page.kind == "Collage" else page.kind
+            page = Collage(self)
+            page.parent_kind = origin
+            page.render(tracker.Listing(self.site(), [row], {}))
+            self.add_closable(page, "Related Torrents")
+            self.tabs.setCurrentWidget(page)
+        view = page.view
+        item = view.numbers[number]
+        view.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
+        view.doItemsLayout()
+        view.scrollToItem(item, view.ScrollHint.PositionAtCenter)
+        view.setFocus()
 
     def open_torrent(self, number):
         for tab in self.tab_widgets():
