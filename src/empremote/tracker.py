@@ -174,10 +174,12 @@ def remove_snatched(site, cache, *, report):
         )
         if stop_requested():
             return
-        return scan_pages(client, site, cache, report, all_pages=True)
+        return scan_pages(client, site, cache, report, all_pages=True, prune=True)
 
 
-def scan_pages(client, site, cache, report, *, publish=None, all_pages=False):
+def scan_pages(
+    client, site, cache, report, *, publish=None, all_pages=False, prune=False
+):
     url = site + BOOKMARKS
     current = total = 0
     new = {}
@@ -228,7 +230,7 @@ def scan_pages(client, site, cache, report, *, publish=None, all_pages=False):
     cache.store_bookmarks(
         account,
         list(new.values()),
-        removed=known - statuses.keys() if all_pages else (),
+        removed=known - statuses.keys() if prune else (),
         statuses=statuses,
     )
     result = cached_bookmarks(site, cache)

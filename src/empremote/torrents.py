@@ -134,9 +134,12 @@ class TorrentTab(QWidget):
 
 
 class PropertyList(QTreeWidget):
-    def __init__(self, cache):
+    def __init__(self, cache, settings):
         super().__init__(alternatingRowColors=True)
         self.cache = cache
+        self.settings = settings
+        self.itemExpanded.connect(self.save_expansion)
+        self.itemCollapsed.connect(self.save_expansion)
         self.setIconSize(QSize(80, 60))
         self.setHeaderLabels(["Property", "Value"])
         self.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -180,6 +183,21 @@ class PropertyList(QTreeWidget):
         item.setToolTip(1, value)
         return item
 
+    def save_expansion(self, item):
+        if item.parent() is None:
+            self.settings.setValue(
+                f"properties/{item.text(0)}/expanded", item.isExpanded()
+            )
+
+    def restore_expansion(self, group):
+        label = group.text(0)
+        expanded = self.settings.value(
+            f"properties/{label}/expanded",
+            label not in {"Tags", "Files", "Extensions"},
+            type=bool,
+        )
+        group.setExpanded(expanded)
+
     def add_group(self, label, singular, values, *, before=None):
         if not values:
             return
@@ -192,7 +210,7 @@ class PropertyList(QTreeWidget):
         for index, value in enumerate(values, 1):
             item = QTreeWidgetItem(group, [f"{singular} {index}", value])
             item.setToolTip(1, value)
-        group.setExpanded(True)
+        self.restore_expansion(group)
         return group
 
     def add_files(self, files):
@@ -207,9 +225,10 @@ class PropertyList(QTreeWidget):
             path.suffix[1:].upper() if path.suffix else "No extension"
             for path, _ in paths
         )
-        self.add_value(
+        self.add_group(
             "Extensions",
-            ", ".join(f"{ext} × {count}" for ext, count in types.most_common()),
+            "Extension",
+            [f"{ext} × {count}" for ext, count in types.most_common()],
         )
         group = self.add_value("Files", str(len(paths)))
         folders = {}
@@ -226,7 +245,7 @@ class PropertyList(QTreeWidget):
         for folder, item in folders.items():
             item.setText(1, f"{folder.name}/  ({counts[folder]})")
             item.setToolTip(1, f"{folder}/")
-        group.setExpanded(True)
+        self.restore_expansion(group)
 
     def populate(self, data, *, show_title):
         self.clear()
@@ -290,7 +309,7 @@ class DetailDock(QDockWidget):
         self.setWidget(panel)
         self.cover = CoverPreview()
         self.content.addWidget(self.cover)
-        self.properties = PropertyList(window.cache)
+        self.properties = PropertyList(window.cache, window.settings)
         self.preview_job = None
         self.previews_started = False
         self.content.addWidget(self.properties)

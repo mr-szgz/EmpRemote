@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-18
+
 ### Added
 
 - Added automatic gallery-dl scans for supported links when viewing torrent details. Hover over a thumbnail in the Images group to see a larger preview.
@@ -18,12 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Made included tags match any selected tag. Click a tag to cycle through included, excluded, exclusive, and cleared. Exclusive matches still respect exclusions.
 - Saved grid layouts, sort orders, bookmark filters, and Torrents column settings between sessions.
+- Displayed each file extension and its count on a separate row in Torrent Details. Tags, Files, and Extensions start collapsed. The app remembers which groups you expand or collapse between sessions.
 
 ### Fixed
 
 - Fixed duplicate image loads by sharing previews between the properties list and the torrent tab.
 - Skipped automatic image scans when browsing lists with Torrent Details hidden.
-- Fixed full bookmark refreshes so they update grab and snatch status across all pages and drop bookmarks removed on the tracker.
+- Fixed bookmark refreshes so they update grab and snatch status across all pages while retaining cached bookmarks.
 - Preserved active filters when only bookmark status changed.
 
 ## [0.13.0] - 2026-12-18

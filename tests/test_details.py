@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QPushButton, QTabBar, QToolTip
 
 from empremote import app, auth, browser, details, status, tracker
 from empremote.cache import key
+from empremote.torrents import PropertyList
 
 SITE = "https://test.invalid"
 
@@ -195,13 +196,13 @@ def test_property_groups(window, monkeypatch):
         "Extensions",
         "Files",
     ]
-    for group in [rows[2], rows[3], rows[5]]:
-        assert group.isExpanded()
+    for group in rows[2:]:
+        assert group.isExpanded() == (group.text(0) == "Links")
         assert group.text(1) == str(group.childCount())
     assert rows[2].child(1).text(0) == "Tag 2"
     assert rows[2].child(1).text(1) == "green"
     assert rows[3].child(0).toolTip(1) == title
-    assert rows[4].text(1) == "No extension × 1"
+    assert rows[4].child(0).text(1) == "No extension × 1"
     assert rows[5].child(0).text(1) == "Demo  (1 KiB)"
     tree.setCurrentItem(rows[3].child(0))
     tree.copy_value()
@@ -211,6 +212,28 @@ def test_property_groups(window, monkeypatch):
     )
     assert tree.topLevelItemCount() == 1
     assert tree.topLevelItem(0).text(1) == "Next"
+
+
+def test_property_expansion_persists(window, qtbot):
+    data = details.Details(
+        17, "Demo", None, {"Tags": ["blue"]}, [SITE], "", [["a.jpg", "1 KiB"]]
+    )
+    tree = window.details.properties
+    tree.populate(data, show_title=False)
+    tree.topLevelItem(0).setExpanded(True)
+    tree.topLevelItem(1).setExpanded(False)
+    tree.topLevelItem(2).setExpanded(True)
+    tree.topLevelItem(3).setExpanded(True)
+    window.settings.sync()
+
+    settings = QSettings(window.settings.fileName(), QSettings.IniFormat)
+    restored = PropertyList(window.cache, settings)
+    qtbot.addWidget(restored)
+    restored.populate(data, show_title=False)
+    assert restored.topLevelItem(0).isExpanded()
+    assert not restored.topLevelItem(1).isExpanded()
+    assert restored.topLevelItem(2).isExpanded()
+    assert restored.topLevelItem(3).isExpanded()
 
 
 def test_file_folders_and_extension_counts(window, monkeypatch):
@@ -227,7 +250,13 @@ def test_file_folders_and_extension_counts(window, monkeypatch):
     tree.populate(
         details.Details(17, "Demo", None, {}, [], "", files), show_title=False
     )
-    assert tree.topLevelItem(0).text(1) == "JPG × 2, MP3 × 1, TXT × 1"
+    extensions = tree.topLevelItem(0)
+    assert extensions.text(1) == "3"
+    assert [extensions.child(i).text(1) for i in range(extensions.childCount())] == [
+        "JPG × 2",
+        "MP3 × 1",
+        "TXT × 1",
+    ]
     group = tree.topLevelItem(1)
     assert group.text(1) == "4"
     images, audio, notes = [group.child(i) for i in range(3)]

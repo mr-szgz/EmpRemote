@@ -57,7 +57,6 @@ def test_snatched_refresh_and_cleanup(monkeypatch):
     cache = app.Cache(app.cache_path())
     page = listing(client, cache)
     cache.store_bookmarks("other.invalid/1", page.rows)
-    cache.store_bookmarks(page.account, [replace(page.rows[0], number=999)])
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     monkeypatch.setattr(tracker, "sleep", Mock())
     last = HTML.split(b'<a href="/bookmarks.php')[0] + b"</div>"
