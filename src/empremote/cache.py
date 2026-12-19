@@ -34,6 +34,7 @@ CACHES = {
     "torrent_files": ("Torrent files", "octet_length(data)"),
     "torrents": ("Torrent records", "octet_length(encode(to_json(torrents)))"),
     "bookmarks": ("Bookmarks", "octet_length(encode(to_json(bookmarks)))"),
+    "notifications": ("Notifications", "octet_length(encode(to_json(notifications)))"),
     "collages": ("Collages", "octet_length(encode(to_json(collages)))"),
     "details": ("Torrent details", "octet_length(encode(payload))"),
     "previews": ("Preview link sets", "octet_length(encode(to_json(urls)))"),
@@ -69,6 +70,10 @@ class Cache(QObject):
             ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS grabbed BOOLEAN;
             CREATE TABLE IF NOT EXISTS bookmark_accounts (
                 host VARCHAR PRIMARY KEY, account VARCHAR
+            );
+            CREATE TABLE IF NOT EXISTS notifications (
+                account VARCHAR, position INTEGER, filter_name VARCHAR,
+                payload VARCHAR, clear_link VARCHAR, PRIMARY KEY(account,position)
             );
             CREATE TABLE IF NOT EXISTS collages (
                 account VARCHAR, page INTEGER, position INTEGER, title VARCHAR,
@@ -181,6 +186,55 @@ class Cache(QObject):
         with self.write_lock, self.db.cursor() as db:
             db.execute(
                 "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [source, data]
+            )
+
+    def store_notifications(self, listing):
+        rows = [(name, row) for name, group in listing.rows for row in group]
+        with self.write_lock, self.db.cursor() as db:
+            db.begin()
+            db.execute(
+                "DELETE FROM notifications WHERE split_part(account,'/',1)=?",
+                [listing.account.split("/")[0]],
+            )
+            if rows:
+                db.execute(
+                    """
+                    INSERT INTO notifications
+                    SELECT ?, unnest(?), unnest(?), unnest(?), unnest(?)
+                    """,
+                    [
+                        listing.account,
+                        list(range(len(rows))),
+                        [name for name, _ in rows],
+                        [json.dumps(asdict(row)) for _, row in rows],
+                        [listing.clear_links[row.download] for _, row in rows],
+                    ],
+                )
+            db.commit()
+
+    def notification_rows(self, host):
+        with self.db.cursor() as db:
+            rows = db.execute(
+                """
+                SELECT account, filter_name, payload, clear_link FROM notifications
+                WHERE split_part(account,'/',1)=? ORDER BY position
+                """,
+                [host],
+            ).fetchall()
+        groups = {}
+        links = {}
+        account = None
+        for account, name, payload, link in rows:
+            row = Torrent(**json.loads(payload))
+            groups.setdefault(name, []).append(row)
+            links[row.download] = link
+        return account, list(groups.items()), links
+
+    def remove_notification(self, account, link):
+        with self.write_lock, self.db.cursor() as db:
+            db.execute(
+                "DELETE FROM notifications WHERE account=? AND clear_link=?",
+                [account, link],
             )
 
     def bookmark_rows(self, host):

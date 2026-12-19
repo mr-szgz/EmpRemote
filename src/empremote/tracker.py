@@ -12,6 +12,7 @@ from .auth import session
 from .jobs import stop_requested
 from .models import Listing, Torrent
 
+NOTIFICATIONS = "/torrents.php?action=notify"
 BOOKMARKS = "/bookmarks.php?type=torrents"
 COLLAGES = "/userhistory.php?action=subscribed_collages&showall=1"
 
@@ -53,30 +54,124 @@ def bookmarks(page):
 
 
 def search_results(page):
-    rows = []
-    for row in page.select("#torrent_table tr.torrent"):
-        title = row.select_one('a[href^="/torrents.php?id="]')
-        download = row.select_one(
-            'a[title="Download Torrent"], a[title="Previously Grabbed Torrent File"], '
-            'a[title="Previously Snatched Torrent"], a[title="Currently Seeding Torrent"], '
-            'a[title="Currently Leeching Torrent"]'
+    return [table_torrent(row) for row in page.select("#torrent_table tr.torrent")]
+
+
+def table_torrent(row):
+    title = row.select_one('a[href^="/torrents.php?id="]')
+    download = row.select_one(
+        'a[title="Download Torrent"], a[title="Previously Grabbed Torrent File"], '
+        'a[title="Previously Snatched Torrent"], a[title="Currently Seeding Torrent"], '
+        'a[title="Currently Leeching Torrent"]'
+    )
+    cells = row.select("td")
+    return Torrent(
+        title.get_text(strip=True),
+        row.select_one("td.nobr + td.nobr").get_text(strip=True),
+        cells[-3].get_text(strip=True),
+        cells[-2].get_text(strip=True),
+        download["href"],
+        "",
+        int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
+        row.select_one("td.nobr .time").get_text(strip=True),
+        grabbed=download["title"] == "Previously Grabbed Torrent File",
+        snatched=download["title"] == "Previously Snatched Torrent",
+    )
+
+
+def notifications(page):
+    auth = re.search(
+        r'var authkey = "([^"]+)"',
+        page.find("script", string=re.compile("var authkey")).string,
+    )[1]
+    groups = []
+    clear_links = {}
+    for table in page.select("#content table.torrent_table"):
+        heading = table.find_previous_sibling("div", class_="head")
+        title = (
+            heading.contents[0]
+            .strip()
+            .removeprefix("Matches for filter ")
+            .removesuffix(" (")
         )
-        cells = row.select("td")
-        rows.append(
-            Torrent(
-                title.get_text(strip=True),
-                row.select_one("td.nobr + td.nobr").get_text(strip=True),
-                cells[-3].get_text(strip=True),
-                cells[-2].get_text(strip=True),
-                download["href"],
-                "",
-                int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
-                row.select_one("td.nobr .time").get_text(strip=True),
-                grabbed=download["title"] == "Previously Grabbed Torrent File",
-                snatched=download["title"] == "Previously Snatched Torrent",
+        torrents = []
+        for row in table.select("tr.torrent"):
+            torrent = table_torrent(row)
+            torrents.append(torrent)
+            # notifications.js uses the checkbox value, not the detail page ID.
+            item = row.select_one('input[type="checkbox"]')["value"]
+            clear_links[torrent.download] = "/torrents.php?" + urlencode(
+                {"action": "notify_clearitem", "torrentid": item, "auth": auth}
             )
-        )
-    return rows
+        groups.append((title, torrents))
+    return groups, clear_links
+
+
+def cached_notifications(site, cache):
+    account, groups, links = cache.notification_rows(urlsplit(site).hostname)
+    return Listing(site + NOTIFICATIONS, groups, {}, account, links)
+
+
+def scan_notifications(site, cache, publish, *, report):
+    url = site + NOTIFICATIONS
+    current = total = 0
+    groups = {}
+    clear_links = {}
+
+    def progress(message, done=0, steps=0):
+        report(f"Page {current + 1} - {message}", current, total, step=(done, steps))
+
+    with session() as client:
+        while True:
+            result = read_page(client, url, "Notifications", progress)
+            if stop_requested():
+                return
+            page, current = result
+            if "Last >>" in page.pages:
+                total = int(parse_qs(urlsplit(page.pages["Last >>"]).query)["page"][0])
+            for name, rows in page.rows:
+                group = groups.setdefault(name, {})
+                for row in rows:
+                    group[row.download] = row
+                    clear_links[row.download] = page.clear_links[row.download]
+            report(
+                f"Found {len(clear_links):,} notifications", current, total, step=(5, 5)
+            )
+            if "Next >" not in page.pages:
+                break
+            publish(page)
+            url = urljoin(page.url, page.pages["Next >"])
+
+    listing = Listing(
+        site + NOTIFICATIONS,
+        [(name, list(rows.values())) for name, rows in groups.items()],
+        {},
+        page.account,
+        clear_links,
+    )
+    if stop_requested():
+        return
+    cache.store_notifications(listing)
+    report(f"Saved {len(clear_links):,} notifications", current, current)
+    return listing
+
+
+def clear_notifications(listing, links, cache, completed, *, report):
+    url = listing.url
+    with session() as client:
+        for index, link in enumerate(links, 1):
+            if stop_requested():
+                return
+            response = client.get(
+                urljoin(url, link),
+                headers={"Referer": url, "X-Requested-With": "XMLHttpRequest"},
+                timeout=30,
+            )
+            if response is None:
+                return
+            cache.remove_notification(listing.account, link)
+            completed(link)
+            report(f"Cleared notification {index} of {len(links)}", index, len(links))
 
 
 def collage_torrent(row):
@@ -126,14 +221,17 @@ def read_page(client, url, kind, report):
     page = BeautifulSoup(data, "html.parser")
     report(f"Reading {kind.lower()} rows", 3, 5)
     content = page.select_one("#userinfo_username").find_next(id="content")
-    if kind == "Bookmarks":
+    clear_links = {}
+    if kind == "Notifications":
+        rows, clear_links = notifications(page)
+    elif kind == "Bookmarks":
         rows = bookmarks(content)
     elif kind == "Collages":
         rows = collages(page)
     else:
         rows = search_results(content)
     account = page_account(page, response.url)
-    return Listing(response.url, rows, links(page), account), number
+    return Listing(response.url, rows, links(page), account, clear_links), number
 
 
 def fetch(url, kind, *, report):

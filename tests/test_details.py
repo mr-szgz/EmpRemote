@@ -419,7 +419,7 @@ def test_lookup_tabs(window, qtbot, monkeypatch):
     assert w.details.properties.topLevelItem(0).text(1) == "17"
     w.tabs.tabBar().moveTab(w.tabs.indexOf(tab), 0)
     w.open_torrent(17)
-    assert w.tabs.count() == 6
+    assert w.tabs.count() == 7
     w.tabs.setCurrentWidget(w.status_page)
     assert w.details.content.isHidden()
     w.close()
@@ -429,7 +429,7 @@ def test_lookup_tabs(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not restored.activity.active)
     assert restored.tabs.widget(0).number == 17
     restored.tabs.tabBar().tabButton(0, QTabBar.RightSide).click()
-    assert restored.tabs.count() == 5
+    assert restored.tabs.count() == 6
 
 
 def torrent_file():
@@ -893,7 +893,8 @@ def test_grid_title_filter(window):
 def test_shared_grid_tags(window, qtbot):
     cache_tags(window, 18, ["blue", "demo", "blue"])
     cache_tags(window, 19, ["blue"])
-    page, _, search = window.pages
+    page = window.by_kind("Bookmarks")
+    search = window.by_kind("Search")
     page.render(grid_listing(window, [17, 18, 18, 19]))
     window.tabs.setCurrentWidget(page)
     tags = page.tags
@@ -976,6 +977,194 @@ def test_shared_grid_tags(window, qtbot):
     window.host.setCurrentText(SITE)
     assert not page.tags.index and not search.tags.index
     assert not tags.included
+
+
+def test_notifications(window, qtbot, monkeypatch):
+    url = window.site() + tracker.NOTIFICATIONS
+
+    def group(name, numbers):
+        rows = "".join(
+            f"""<tr class="torrent">
+            <td><input type="checkbox" value="{n + 100}"></td>
+            <td><a title="Download Torrent" href="/download?id={n + 100}"></a>
+            <a href="/torrents.php?id={n}">Result {n}</a></td>
+            <td class="nobr"><span class="time">Dec 18 2026, 17:37</span></td>
+            <td class="nobr">2 GiB</td><td>4</td><td>27</td><td>3</td></tr>"""
+            for n in numbers
+        )
+        return f"""<div class="head">Matches for filter {name} (<a>Clear</a>)</div>
+        <table class="torrent_table"><form>{rows}</form></table>"""
+
+    from threading import Event
+
+    second_page = Event()
+    next_url = url + "&page=2"
+
+    def response(request, *, timeout, headers=None):
+        if headers:
+            return Mock()
+        if request == url:
+            pager = '<a href="/torrents.php?action=notify&page=2">Next &gt;</a>'
+            numbers = [17]
+        else:
+            assert request == next_url
+            assert second_page.wait(5)
+            pager = ""
+            numbers = [17, 18, 19]
+        html = f"""<script>var authkey = "fixture";</script>
+        <div id="userinfo_username"><a href="/user.php?id=1">Test</a></div>
+        <div id="content">{pager}
+        {group("compiled", numbers)}{group("Other", [20])}</div>"""
+        return Mock(url=request, content=html.encode())
+
+    client = Mock()
+    client.get.side_effect = response
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    confirm = Mock(side_effect=[app.QMessageBox.Cancel, app.QMessageBox.Yes])
+    monkeypatch.setattr(app.QMessageBox, "warning", confirm)
+    page = window.by_kind("Notifications")
+    window.tabs.setCurrentWidget(page)
+    assert not page.clear_button.isEnabled()
+    qtbot.waitUntil(lambda: page.view.count() == 2)
+    assert page.pages_job.isActive()
+    assert not page.refresh_button.isEnabled()
+    assert not window.connection.isEnabled()
+    page.collection.setCurrentText("compiled")
+    assert list(page.view.numbers) == [17]
+    second_page.set()
+    qtbot.waitUntil(lambda: not page.pages_job.isActive())
+    assert window.connection.isEnabled()
+    assert page.collection.currentText() == "compiled"
+    assert page.collection.count() == 3
+    assert window.cache.measure(report=Mock())["notifications"][0] == 4
+    page.reset()
+    page.restore()
+    assert list(page.view.numbers) == [17, 18, 19, 20]
+    page.collection.setCurrentText("compiled")
+    assert list(page.view.numbers) == [17, 18, 19]
+    page.open_button.click()
+    group_tab = window.tabs.currentWidget()
+    assert group_tab.count_label.text() == "3 torrents"
+    group_tab.view.numbers[17].setSelected(True)
+    group_tab.clear_button.click()
+    assert confirm.call_args.args[-1] == app.QMessageBox.Cancel
+    assert client.get.call_count == 2
+    group_tab.view.numbers[18].setSelected(True)
+    group_tab.clear_button.click()
+    qtbot.waitUntil(lambda: not window.job.isActive())
+    assert "2 selected notifications" in confirm.call_args.args[2]
+    assert [call.args[0] for call in client.get.call_args_list] == [
+        url,
+        next_url,
+        window.site()
+        + "/torrents.php?action=notify_clearitem&torrentid=117&auth=fixture",
+        window.site()
+        + "/torrents.php?action=notify_clearitem&torrentid=118&auth=fixture",
+    ]
+    assert list(group_tab.view.numbers) == [19]
+    assert not group_tab.clear_button.isEnabled()
+    assert list(page.view.numbers) == [19]
+    page.collection.setCurrentIndex(0)
+    assert list(page.view.numbers) == [19, 20]
+    assert tracker.cached_notifications(window.site(), window.cache) == page.listing
+
+    second_page.clear()
+    window.tabs.setCurrentWidget(page)
+    page.refresh_button.click()
+    qtbot.waitUntil(lambda: 17 in page.view.numbers)
+    assert page.pages_job.isActive()
+    assert 19 in page.view.numbers
+    assert (
+        tracker.cached_notifications(window.site(), window.cache).rows[0][1][0].number
+        == 19
+    )
+    page.pages_job.cancel_sequence()
+    second_page.set()
+    qtbot.waitUntil(lambda: not page.pages_job.isActive())
+    assert list(page.view.numbers) == [19, 20]
+    assert list(group_tab.view.numbers) == [19]
+    page.refresh_button.click()
+    qtbot.waitUntil(lambda: not page.pages_job.isActive())
+    assert list(group_tab.view.numbers) == [17, 18, 19]
+    assert tracker.cached_notifications(window.site(), window.cache) == page.listing
+
+
+def test_stop_during_notification_clear(window, qtbot, monkeypatch):
+    from threading import Event
+    from urllib.parse import urlsplit
+
+    page = window.notifications
+    rows = grid_listing(window, [17, 18]).rows
+    listing = tracker.Listing(
+        window.site() + tracker.NOTIFICATIONS,
+        [("Group", rows)],
+        {},
+        f"{urlsplit(window.site()).hostname}/1",
+        {row.download: f"/clear/{row.number}" for row in rows},
+    )
+    window.cache.store_notifications(listing)
+    page.render(listing)
+    window.tabs.setCurrentWidget(page)
+    requested = Event()
+    finish = Event()
+
+    def clear(*args, **kwargs):
+        requested.set()
+        assert finish.wait(5)
+        return Mock()
+
+    client = Mock()
+    client.get.side_effect = clear
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    monkeypatch.setattr(
+        app.QMessageBox, "warning", Mock(return_value=app.QMessageBox.Yes)
+    )
+    page.view.selectAll()
+    page.clear_button.click()
+    qtbot.waitUntil(requested.is_set)
+    window.job.cancel_sequence()
+    finish.set()
+    qtbot.waitUntil(lambda: not window.job.isActive())
+    client.get.assert_called_once()
+    assert list(page.view.numbers) == [18]
+    assert tracker.cached_notifications(window.site(), window.cache) == page.listing
+
+
+def test_notification_scan_replaces_only_completed_snapshot(tmp_path, monkeypatch):
+    cache = app.Cache(tmp_path / "notifications.duckdb")
+    url = SITE + tracker.NOTIFICATIONS
+    account = "test.invalid/1"
+
+    def listing(number, pages):
+        row = tracker.Torrent(
+            str(number), "1 GiB", "1", "0", f"/get/{number}", "", number
+        )
+        return tracker.Listing(
+            url, [("Group", [row])], pages, account, {row.download: f"/clear/{number}"}
+        )
+
+    old = listing(17, {})
+    cache.store_notifications(old)
+    assert not tracker.cached_notifications("https://other.invalid", cache).rows
+    first = listing(18, {"Next >": "?page=2", "Last >>": "?page=2"})
+    last = listing(19, {})
+    client = Mock()
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    monkeypatch.setattr(tracker, "read_page", Mock(side_effect=[(first, 1), None]))
+    monkeypatch.setattr(tracker, "stop_requested", Mock(side_effect=[False, True]))
+    publish = Mock()
+    tracker.scan_notifications(SITE, cache, publish, report=Mock())
+    publish.assert_called_once_with(first)
+    assert tracker.cached_notifications(SITE, cache) == old
+
+    monkeypatch.setattr(tracker, "stop_requested", lambda: False)
+    monkeypatch.setattr(tracker, "read_page", Mock(side_effect=[(first, 1), (last, 2)]))
+    result = tracker.scan_notifications(SITE, cache, Mock(), report=Mock())
+    assert [row.number for row in result.rows[0][1]] == [18, 19]
+    assert tracker.cached_notifications(SITE, cache) == result
+    empty = tracker.Listing(url, [], {}, account)
+    cache.store_notifications(empty)
+    assert not tracker.cached_notifications(SITE, cache).rows
 
 
 def test_collage_grid(window, qtbot, monkeypatch):

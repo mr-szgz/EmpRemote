@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-18
+
+### Added
+
+- Browse tracker notifications by group or open a group in its own tab. Scans combine torrents from every page and show new items as they arrive.
+- Restore notifications from the local cache at startup. Refresh scans every page again and updates open groups.
+- Clear selected notifications after confirming the count. Clearing is permanent. Stopping a batch leaves completed clears in effect.
+
 ## [0.14.0] - 2026-12-18
 
 ### Added

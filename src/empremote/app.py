@@ -43,6 +43,7 @@ from .updates import UpdateDialog
 
 class Collage(TorrentGrid):
     kind = "Collage"
+    parent_kind = "Collages"
     index_title = "Index collage details"
 
     def __init__(self, window):
@@ -85,6 +86,9 @@ class Collage(TorrentGrid):
 
 class Collages(Collage):
     kind = "Collages"
+    paginated = True
+    all_groups = "All subscribed collages"
+    group_tab = Collage
 
     def __init__(self, window):
         super().__init__(window)
@@ -102,7 +106,8 @@ class Collages(Collage):
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         self.footer.insertWidget(3, self.refresh_button)
-        self.add_navigation(selector)
+        if self.paginated:
+            self.add_navigation(selector)
         self.reset()
 
     def refresh(self):
@@ -112,14 +117,16 @@ class Collages(Collage):
 
     def reset(self):
         super().reset()
-        self.reset_navigation()
+        if self.paginated:
+            self.reset_navigation()
         self.collection.clear()
-        self.collection.addItem("All subscribed collages")
+        self.collection.addItem(self.all_groups)
         self.collection.setEnabled(False)
         self.open_button.setEnabled(False)
 
     def show_rows(self, listing):
-        self.update_navigation(listing)
+        if self.paginated:
+            self.update_navigation(listing)
         self.collection.addItems([title for title, _ in listing.rows])
         self.collection.setEnabled(bool(listing.rows))
         self.select_collection(0)
@@ -139,10 +146,185 @@ class Collages(Collage):
 
     def open_collection(self):
         title, rows = self.listing.rows[self.collection.currentIndex() - 1]
-        tab = Collage(self.window)
-        tab.render(tracker.Listing(self.listing.url, rows, {}))
+        tab = self.group_tab(self.window)
+        tab.group_name = title
+        tab.render(replace(self.listing, rows=rows, pages={}))
         self.window.add_closable(tab, title)
         self.window.tabs.setCurrentWidget(tab)
+
+
+class NotificationActions:
+    index_title = "Index notification details"
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.clear_button = button(self.footer, "Clear Selected", self.clear_selected)
+        self.clear_button.setEnabled(False)
+        self.view.itemSelectionChanged.connect(self.update_clear_button)
+
+    def update_clear_button(self):
+        self.clear_button.setEnabled(
+            not NO_PROFILE
+            and bool(self.view.selectedItems())
+            and not self.window.notifications.pages_job.isActive()
+        )
+
+    def clear_selected(self):
+        links = [self.listing.clear_links[item.download] for item in self.selected()]
+        count = len(links)
+        label = (
+            "1 selected notification"
+            if count == 1
+            else f"{count:,} selected notifications"
+        )
+        if (
+            QMessageBox.warning(
+                self,
+                "Clear Selected",
+                f"Permanently clear {label} from the tracker? This cannot be undone.",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            == QMessageBox.Yes
+        ):
+            completed = set()
+            # Job skips its result callback on Stop. Apply completed clears even then.
+            self.window.job.finished.connect(
+                partial(self.window.notifications.cleared, completed),
+                Qt.ConnectionType.SingleShotConnection,
+            )
+            self.window.job.start(
+                "Clear selected notifications",
+                partial(
+                    tracker.clear_notifications,
+                    self.listing,
+                    links,
+                    self.window.cache,
+                    completed.add,
+                ),
+                None,
+            )
+
+
+class NotificationGroup(NotificationActions, Collage):
+    parent_kind = "Notifications"
+
+
+class Notifications(NotificationActions, Collages):
+    kind = "Notifications"
+    paginated = False
+    all_groups = "All notifications"
+    group_tab = NotificationGroup
+    page_received = Signal(object)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.pages_job = Job(self.refresh_button, window.activity)
+        self.page_received.connect(self.show_batch)
+        self.pages_job.finished.connect(self.scan_finished)
+
+    def restore(self):
+        listing = tracker.cached_notifications(self.window.site(), self.window.cache)
+        if listing.rows:
+            self.render(listing)
+            self.window.activity.write(
+                f"[Notifications] Restored {self.view.count():,} notifications from DuckDB"
+            )
+
+    def refresh(self):
+        self.seen = {
+            (name, row.download)
+            for name, rows in (self.listing.rows if self.listing else [])
+            for row in rows
+        }
+        self.window.connection.setEnabled(False)
+        self.pages_job.start(
+            "Scan notifications",
+            partial(
+                tracker.scan_notifications,
+                self.window.site(),
+                self.window.cache,
+                self.page_received.emit,
+            ),
+            self.render,
+        )
+        for tab in self.window.tab_widgets():
+            if isinstance(tab, NotificationActions):
+                tab.update_clear_button()
+
+    def show_batch(self, page):
+        if self.pages_job.cancelled or not self.pages_job.isActive():
+            return
+        if self.listing is None:
+            self.listing = tracker.Listing(
+                self.window.site() + tracker.NOTIFICATIONS, [], {}, page.account
+            )
+        groups = dict(self.listing.rows)
+        visible = []
+        for name, rows in page.rows:
+            if name not in groups:
+                groups[name] = []
+                self.listing.rows.append((name, groups[name]))
+                self.collection.addItem(name)
+            for row in rows:
+                key = (name, row.download)
+                if key in self.seen:
+                    continue
+                self.seen.add(key)
+                groups[name].append(row)
+                self.listing.clear_links[row.download] = page.clear_links[row.download]
+                if (
+                    not self.collection.currentIndex()
+                    or self.collection.currentText() == name
+                ):
+                    visible.append(row)
+        if visible:
+            self.add_rows(visible, index_missing=False)
+        self.collection.setEnabled(bool(groups))
+        self.update_count()
+
+    def scan_finished(self):
+        self.seen.clear()
+        if self.pages_job.cancelled:
+            self.render(
+                tracker.cached_notifications(self.window.site(), self.window.cache)
+            )
+        self.window.update_connection()
+        for tab in self.window.tab_widgets():
+            if isinstance(tab, NotificationActions):
+                tab.update_clear_button()
+
+    def cleared(self, links):
+        if not links:
+            return
+        listing = self.listing
+        remaining = []
+        for name, rows in listing.rows:
+            rows = [
+                row for row in rows if listing.clear_links[row.download] not in links
+            ]
+            if rows:
+                remaining.append((name, rows))
+        self.render(
+            replace(
+                listing,
+                rows=remaining,
+                clear_links={
+                    download: link
+                    for download, link in listing.clear_links.items()
+                    if link not in links
+                },
+            )
+        )
+
+    def render(self, listing):
+        group = self.collection.currentText()
+        super().render(listing)
+        self.collection.setCurrentText(group)
+        groups = dict(listing.rows)
+        for tab in self.window.tab_widgets():
+            if isinstance(tab, NotificationGroup):
+                tab.render(replace(listing, rows=groups.get(tab.group_name, [])))
 
 
 class Search(TorrentGrid):
@@ -213,7 +395,7 @@ class Bookmarks(TorrentGrid):
         )
         self.pages_job.finished.connect(self.update_fetch_button)
         self.pages_job.finished.connect(self.update_count)
-        self.pages_job.finished.connect(lambda: window.connection.setEnabled(True))
+        self.pages_job.finished.connect(window.update_connection)
         self.reset()
 
     def reset(self):
@@ -410,7 +592,13 @@ class Window(QMainWindow):
         self.status_page.kind = "Status"
         self.tabs.addTab(self.status_page, "Status")
         self.pages = []
-        for page in (Bookmarks(self), Collages(self), Search(self)):
+        self.notifications = Notifications(self)
+        for page in (
+            Bookmarks(self),
+            Collages(self),
+            Search(self),
+            self.notifications,
+        ):
             if self.settings.contains(f"grids/{page.kind}/layout"):
                 page.layout_mode.setCurrentIndex(
                     self.settings.value(f"grids/{page.kind}/layout", type=int)
@@ -439,6 +627,7 @@ class Window(QMainWindow):
         view_menu.addAction("Settings", self.open_settings)
         self.host.currentTextChanged.connect(self.reset)
         self.host.currentTextChanged.connect(self.pages[0].restore)
+        self.host.currentTextChanged.connect(self.notifications.restore)
         self.job = Job(panel, self.activity)
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
@@ -447,6 +636,7 @@ class Window(QMainWindow):
                 self.settings.value("searchMode", type=int)
             )
         self.pages[0].restore()
+        self.notifications.restore()
         if self.settings.contains("tabOrder"):
             available = self.cache.source_ids(self.site())
             order = [
@@ -520,9 +710,9 @@ class Window(QMainWindow):
             )
         order = [page.kind for page in self.tab_widgets() if page.kind != "Collage"]
         self.settings.setValue("tabOrder", order)
-        active = self.tabs.currentWidget().kind
+        active = self.tabs.currentWidget()
         self.settings.setValue(
-            "activeTab", "Collages" if active == "Collage" else active
+            "activeTab", active.parent_kind if active.kind == "Collage" else active.kind
         )
         self.settings.setValue("detailsLayout", self.details.content.saveState())
         self.settings.setValue(
@@ -546,6 +736,12 @@ class Window(QMainWindow):
         self.tabs.blockSignals(False)
         for page in self.pages:
             page.reset()
+
+    def update_connection(self):
+        self.connection.setEnabled(
+            not self.pages[0].pages_job.isActive()
+            and not self.notifications.pages_job.isActive()
+        )
 
     def site(self):
         site = self.host.currentText().strip().rstrip("/")
@@ -624,7 +820,7 @@ class Window(QMainWindow):
         else:
             self.selection_changed()
         if (
-            isinstance(tab, Bookmarks)
+            isinstance(tab, (Bookmarks, Notifications))
             and not tab.pages_job.isActive()
             and not tab.listing
         ):

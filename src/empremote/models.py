@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 NO_ARTWORK = "/static/common/noartwork/noimage.png"
@@ -36,3 +36,4 @@ class Listing:
     rows: list
     pages: dict
     account: str | None = None
+    clear_links: dict[str, str] = field(default_factory=dict, repr=False)

@@ -26,7 +26,7 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     w.open_settings()
     w.open_settings()
     tab = w.preferences
-    assert w.tabs.count() == 6
+    assert w.tabs.count() == 7
     assert w.tabs.currentWidget() is tab
     qtbot.waitUntil(lambda: not tab.job.isActive())
     assert tab.rows["thumbnails"][0].text() == "1"
@@ -87,7 +87,7 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     w.close_tab(tab)
     assert w.tabs.currentWidget() is tab
     w.close_tab(tab)
-    assert w.tabs.count() == 5 and tab.age.value() == 90
+    assert w.tabs.count() == 6 and tab.age.value() == 90
     w.open_settings()
     qtbot.waitUntil(lambda: not tab.job.isActive())
     tab.age.setValue(15)

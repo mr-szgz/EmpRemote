@@ -655,6 +655,7 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     first.pages[0].hide_grabbed.click()
     grids = {
         "Bookmarks": ("Masonry", "Title · Z–A"),
+        "Notifications": ("Masonry", "Title · A–Z"),
         "Collages": ("Grid", "Size · Smallest first"),
         "Search": ("Masonry", "Uploaded · Newest first"),
     }
