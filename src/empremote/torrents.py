@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QTableView,
     QTextBrowser,
+    QToolButton,
     QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
@@ -36,7 +37,7 @@ from PySide6.QtWidgets import (
 
 from .cache import HistorySnapshot
 from .details import STATUS_LABELS, lookup, torrent_id
-from .gallery import Gallery, scan_links
+from .gallery import Gallery, resolve_links
 from .images import cover_orientation, image
 from .jobs import Job
 
@@ -438,6 +439,79 @@ class CoverPreview(QLabel):
     def __init__(self):
         super().__init__()
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.navigation = QWidget(self)
+        self.navigation.setAutoFillBackground(True)
+        row = QHBoxLayout(self.navigation)
+        row.setContentsMargins(2, 2, 2, 2)
+        self.previous = QToolButton(
+            arrowType=Qt.LeftArrow, toolTip="Previous", accessibleName="Previous"
+        )
+        self.next = QToolButton(
+            arrowType=Qt.RightArrow, toolTip="Next", accessibleName="Next"
+        )
+        self.position = QLabel()
+        row.addWidget(self.previous)
+        row.addWidget(self.position)
+        row.addWidget(self.next)
+        self.previous.clicked.connect(lambda: self.move_by(-1))
+        self.next.clicked.connect(lambda: self.move_by(1))
+        self.clear()
+
+    def clear(self):
+        super().clear()
+        self.frames = []
+        self.urls = set()
+        self.index = 0
+        self.navigation.hide()
+
+    def set_primary(self, data):
+        self.frames.insert(0, data)
+        self.show_frame()
+
+    def add_linked(self, url, data, *, has_cover):
+        if url in self.urls:
+            return
+        self.urls.add(url)
+        self.frames.append(data)
+        if not has_cover and len(self.frames) == 1:
+            self.show()
+            self.show_frame()
+        elif not self.pixmap().isNull():
+            self.update_navigation()
+
+    def show_frame(self):
+        pixmap = QPixmap()
+        pixmap.loadFromData(self.frames[self.index])
+        self.setPixmap(pixmap)
+        self.update_navigation()
+
+    def update_navigation(self):
+        self.position.setText(f"{self.index + 1} / {len(self.frames)}")
+        self.navigation.setVisible(len(self.frames) > 1)
+        self.navigation.adjustSize()
+        self.place_navigation()
+
+    def place_navigation(self):
+        self.navigation.move(
+            (self.width() - self.navigation.width()) // 2,
+            self.height() - self.navigation.height(),
+        )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.place_navigation()
+
+    def move_by(self, step):
+        self.index = (self.index + step) % len(self.frames)
+        self.show_frame()
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if len(self.frames) > 1 and not self.pixmap().isNull() and delta:
+            self.move_by(1 if delta < 0 else -1)
+            event.accept()
+        else:
+            super().wheelEvent(event)
 
     def paintEvent(self, event):
         pixmap = self.pixmap()
@@ -570,19 +644,16 @@ class DetailDock(QDockWidget):
         ):
             return
         self.previews_started = True
-        urls = self.window.cache.previews(self.data.links)
-        if urls is None:
-            self.scan_links()
-        else:
-            self.show_previews(urls)
+        self.scan_links(rescan=False)
 
     def stop_previews(self):
         if self.preview_job and self.preview_job.isActive():
             self.preview_job.cancel_sequence()
         self.preview_job = None
 
-    def start_previews(self, name, operation, receive, *, advance=None, pool=None):
-        job = Job(self, self.window.activity, background=True, pool=pool)
+    def start_previews(self, name, operation, receive, *, advance=None):
+        activity = self.window.activity
+        job = Job(self, activity, background=True, pool=activity.linked_pool)
         self.preview_job = job
         job.finished.connect(job.deleteLater)
         job.finished.connect(partial(self.preview_finished, job))
@@ -592,19 +663,19 @@ class DetailDock(QDockWidget):
         if self.preview_job is job:
             self.preview_job = None
 
-    def scan_links(self):
+    def scan_links(self, *, rescan=True):
         self.stop_previews()
         self.start_previews(
             f"Scan links for {self.number}",
-            partial(scan_links, self.data.links),
-            self.scanned,
+            partial(resolve_links, self.window.cache, self.data.links, rescan=rescan),
+            partial(self.scanned, self.generation),
         )
 
-    def scanned(self, result):
+    def scanned(self, generation, result):
+        if generation != self.generation:
+            return
         urls, skipped = result
-        if not skipped:
-            self.window.cache.store_previews(self.data.links, urls)
-        self.show_previews(urls)
+        self.show_previews([url for url in urls if url != self.data.cover])
         if not urls and not skipped:
             self.window.statusBar().showMessage("No supported images", 4000)
 
@@ -615,14 +686,18 @@ class DetailDock(QDockWidget):
             current.gallery.populate(urls)
         if not urls:
             return
-        self.window.background_images.refresh()
+        generation = self.generation
+        cached = self.window.cache.cached_images(urls)
         pending = dict(enumerate(urls))
         index = 0
 
         def operation():
             nonlocal index
             index = next(iter(pending))
-            if isinstance(current, TorrentTab) and current.gallery.isVisible():
+            if cached:
+                index = next(i for i, url in pending.items() if url in cached)
+                cached.remove(pending[index])
+            elif isinstance(current, TorrentTab) and current.gallery.isVisible():
                 gallery = current.gallery
                 for row in pending:
                     if gallery.visualItemRect(gallery.item(row)).intersects(
@@ -635,10 +710,15 @@ class DetailDock(QDockWidget):
             return partial(image, self.window.cache, url, self.number, done, len(urls))
 
         def advance(result):
+            if generation != self.generation:
+                return
             if result is not None:
                 pixmap = QPixmap()
                 pixmap.loadFromData(result[0])
                 self.properties.show_image(index, pixmap)
+                self.cover.add_linked(
+                    urls[index], result[0], has_cover=bool(self.data.cover)
+                )
                 if isinstance(current, TorrentTab):
                     current.gallery.display(index, pixmap)
             if pending:
@@ -649,7 +729,6 @@ class DetailDock(QDockWidget):
             operation(),
             None,
             advance=advance,
-            pool=self.window.activity.image_pool,
         )
 
     def load_cover(self):
@@ -674,8 +753,6 @@ class DetailDock(QDockWidget):
         if result is None:
             return
         data, _ = result
-        pixmap = QPixmap()
-        pixmap.loadFromData(data)
-        self.cover.setPixmap(pixmap)
-        self.set_property_value("Orientation", cover_orientation(pixmap))
+        self.cover.set_primary(data)
+        self.set_property_value("Orientation", cover_orientation(self.cover.pixmap()))
         self.window.detail_cover_loaded.emit(self.number, data)

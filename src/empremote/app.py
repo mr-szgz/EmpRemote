@@ -67,7 +67,9 @@ class Collage(TorrentGrid):
         self.count_label = QLabel()
         self.row.addWidget(self.count_label)
         self.index_button = QPushButton("Fetch Details")
-        self.footer.insertWidget(4, self.index_button)
+        self.footer.insertWidget(
+            self.footer.indexOf(self.linked_button) + 1, self.index_button
+        )
         self.index_button.clicked.connect(self.index_missing)
         self.index_job.finished.connect(self.update_index_button)
         self.tags.indexed_changed.connect(self.update_index_button)
@@ -684,6 +686,7 @@ class Bookmarks(CachedGrid, TorrentGrid):
         self.refresh_button.setEnabled(False)
         self.remove_snatched_button.setEnabled(False)
         self.fetch_button.setEnabled(False)
+        self.linked_button.setEnabled(False)
         self.window.connection.setEnabled(False)
         self.pages_job.start(
             title,
@@ -1001,6 +1004,8 @@ class Window(QMainWindow):
         self.torrents.model.clear()
         self.tabs.blockSignals(True)
         for tab in self.tab_widgets():
+            if isinstance(tab, TorrentGrid) and tab.linked_job.isActive():
+                tab.linked_job.cancel_sequence()
             if isinstance(tab, TorrentTab) or tab.kind == "Collage":
                 self.close_tab(tab)
         self.tabs.blockSignals(False)

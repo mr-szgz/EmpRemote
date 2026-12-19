@@ -11,10 +11,70 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 
+from .details import lookup
+from .images import image
 from .jobs import queue_cleared, stop_requested
 
 _scan_lock = Lock()
 IMAGE_TYPES = {"jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "avif"}
+
+
+def resolve_links(cache, links, *, report, rescan=False):
+    # A grid batch and the details pane may request the same scan together.
+    if not rescan:
+        cached = cache.previews(links)
+        if cached is not None:
+            return cached, 0
+    with _scan_lock:
+        if stop_requested():
+            return
+        if not rescan:
+            cached = cache.previews(links)
+            if cached is not None:
+                return cached, 0
+        result = scan_links(links, report=report)
+        if stop_requested():
+            return
+        urls, skipped = result
+        if not skipped:
+            cache.store_previews(links, urls)
+        return result
+
+
+def fetch_linked_images(cache, site, rows, *, report):
+    total = len(rows)
+    metadata = cache.linked_metadata(site, [row.number for row in rows])
+    missing = [row for row in rows if row.number not in metadata]
+    if missing:
+        stored = cache.source_ids(site, [row.number for row in missing])
+        cache.store_sources(site, [row for row in missing if row.number not in stored])
+    for done, row in enumerate(rows):
+        if queue_cleared() or stop_requested():
+            return
+        number = row.number
+
+        def progress(message, current=0, steps=0, *, number=number, done=done):
+            report(f"Torrent {number} - {message}", done, total)
+
+        if number in metadata:
+            cover, links = metadata[number]
+        else:
+            details = lookup(cache, site, number, report=progress)
+            if details is None:
+                continue
+            cover, links = details.cover, details.links
+        if links:
+            result = resolve_links(cache, links, report=progress)
+            if stop_requested() or queue_cleared():
+                return
+            urls, _ = result
+            cached = cache.cached_images(urls)
+            for index, url in enumerate(urls):
+                if queue_cleared() or stop_requested():
+                    return
+                if url != cover and url not in cached:
+                    image(cache, url, number, index, len(urls), report=progress)
+        report(f"Processed torrent {number}", done + 1, total)
 
 
 def scan_links(links, *, report):
@@ -22,11 +82,8 @@ def scan_links(links, *, report):
     seen = set()
     results = {}
     skipped = 0
-    with (
-        _scan_lock,
-        config.apply(
-            [(("extractor",), "retries", 0), (("extractor",), "sleep-request", 1)]
-        ),
+    with config.apply(
+        [(("extractor",), "retries", 0), (("extractor",), "sleep-request", 1)]
     ):
         while pending:
             if queue_cleared():

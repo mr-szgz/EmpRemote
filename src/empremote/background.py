@@ -53,7 +53,6 @@ class BackgroundImages(QObject):
             details.delay.isActive()
             or details.job.isActive()
             or details.loader.isActive()
-            or details.preview_job is not None
         ):
             return True
         for tab in self.window.tab_widgets():

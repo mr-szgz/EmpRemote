@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from time import monotonic
 from traceback import extract_tb
 
@@ -44,6 +45,9 @@ class Activity(QDockWidget):
         self.pool = ThreadPoolExecutor(max_workers=threads)
         self.image_threads = self.image_pool_size = image_threads
         self.image_pool = ThreadPoolExecutor(max_workers=image_threads)
+        # Link extraction and extra images must never consume a cover worker.
+        self.linked_pool = ThreadPoolExecutor(max_workers=2)
+        self.destroyed.connect(partial(self.linked_pool.shutdown, wait=False))
         self.index_threads = self.index_pool_size = index_threads
         self.index_pool = ThreadPoolExecutor(max_workers=index_threads)
         self.clock = QTimer(self, interval=1000)

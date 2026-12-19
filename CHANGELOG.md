@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-19
+
+### Added
+
+- Added Fetch Linked Images beside Fetch Images in every torrent grid. It scans description links for all results, including hidden and offscreen torrents, and reuses cached scans and images. Track or stop the batch in Activity.
+- Added arrows, a position indicator, and mouse-wheel navigation to the Torrent Details cover preview. Browsing linked images leaves the primary cover and Orientation unchanged.
+
+### Changed
+
+- Gave linked images separate workers so slow scans and downloads no longer hold up torrent covers. Fetch Images remains cover-only.
+
 ## [0.29.0] - 2026-12-19
 
 ### Added

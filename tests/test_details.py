@@ -359,6 +359,263 @@ def test_file_folders_and_extension_counts(window, monkeypatch):
     clipboard.setText.assert_called_once_with(leaf.toolTip(1))
 
 
+def store_linked_fixture(window, number):
+    url = f"{SITE}/extra-{number}.jpg"
+    row = grid_listing(window, [number]).rows[0]
+    row.cover = SITE + "/cover"
+    window.cache.store_sources(window.site(), [row])
+    blob = lt.bdecode(torrent_file())
+    blob[b"metadata"][b"description"] = f"[img]{url}[/img]".encode()
+    window.cache.store_torrent_by_key(
+        key(window.site() + row.download), lt.bencode(blob)
+    )
+    return row
+
+
+def test_linked_batch_and_gallery_reuse(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import gallery, images
+
+    for grid in [
+        *window.pages,
+        app.Collage(window),
+        app.NotificationGroup(window),
+        app.RankingGroup(window),
+    ]:
+        if grid not in window.pages:
+            qtbot.addWidget(grid)
+        assert (
+            grid.footer.indexOf(grid.linked_button)
+            == grid.footer.indexOf(grid.fetch_button) + 1
+        )
+        assert grid.linked_button.text() == "Fetch Linked Images"
+        assert not grid.linked_button.isEnabled()
+    page = window.by_kind("Search")
+    window.tabs.setCurrentWidget(page)
+    rows = [store_linked_fixture(window, n) for n in (30, 31)]
+    page.add_rows(rows, index_missing=False)
+    page.title_filter.setText("30")
+    assert page.view.numbers[31].isHidden() and not page.selected()
+    started, release = Event(), Event()
+
+    def download(url, timeout):
+        started.set()
+        assert release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 2\n255\nabcdef"))
+
+    scan = Mock(wraps=gallery.scan_links)
+    request = Mock(side_effect=download)
+    monkeypatch.setattr(gallery, "scan_links", scan)
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    page.linked_button.click()
+    qtbot.waitUntil(started.is_set)
+    assert window.activity.active[page.linked_job].name == "Fetch Linked Images"
+    assert not page.linked_button.isEnabled() and page.fetch_button.isEnabled()
+    assert window.tabs.isEnabled()
+    page.view.numbers[30].setSelected(True)
+    window.tabs.setCurrentWidget(window.status_page)
+    release.set()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    urls = [f"{SITE}/extra-{n}.jpg" for n in (30, 31)]
+    assert [call.args[0] for call in request.call_args_list] == urls
+    assert scan.call_count == 2
+    page.linked_button.click()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    dock = window.details
+    for n, url in zip((30, 31), urls, strict=True):
+        window.open_torrent(n)
+        qtbot.waitUntil(
+            lambda: len(dock.cover.frames) == 2 and not dock.loader.isActive()
+        )
+        assert dock.cover.urls == {url}
+        assert dock.cover.position.text() == "1 / 2"
+        assert dock.cover.pixmap().height() == 1
+        dock.cover.next.click()
+        assert dock.cover.pixmap().height() == 2
+        assert dock.data.properties["Orientation"] == "Landscape"
+        assert page.view.numbers[n].orientation == "Landscape"
+    assert request.call_count == scan.call_count == 2
+
+
+@pytest.mark.parametrize("slow", ["scan", "download"])
+def test_linked_work_does_not_block_covers(window, qtbot, monkeypatch, slow):
+    from threading import Event
+
+    from empremote import gallery, images
+
+    window.preferences.image_threads.setValue(1)
+    window.preferences.save()
+    started, release = Event(), Event()
+    extra = SITE + "/image.jpg"
+    window.cache.clear("thumbnails", report=Mock())
+
+    def scan(links, *, report):
+        if slow == "scan":
+            started.set()
+            assert release.wait(8)
+        return [extra], 0
+
+    def download(url, timeout):
+        if url == extra and slow == "download":
+            started.set()
+            assert release.wait(8)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    monkeypatch.setattr(gallery, "scan_links", scan)
+    monkeypatch.setattr(images, "urlopen", download)
+    monkeypatch.setattr(images, "sleep", Mock())
+    page = window.by_kind("Search")
+    window.tabs.setCurrentWidget(page)
+    rows = grid_listing(window, [30, 31]).rows
+    rows[0].cover, rows[1].cover = SITE + "/grid", SITE + "/background"
+    page.add_rows(rows[:1], index_missing=False)
+    window.details.select(17)
+    qtbot.waitUntil(started.is_set)
+    qtbot.waitUntil(lambda: not window.details.cover.pixmap().isNull())
+    page.fetch_button.click()
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    assert not page.view.numbers[30].icon().isNull()
+    window.cache.store_sources(window.site(), rows[1:])
+    window.preferences.background_images.click()
+    window.preferences.save()
+    qtbot.waitUntil(lambda: window.cache.thumbnail(rows[1].cover) is not None)
+    assert window.details.preview_job.isActive()
+    release.set()
+    qtbot.waitUntil(lambda: len(window.details.cover.frames) == 2)
+    assert window.details.cover.position.text() == "1 / 2"
+
+
+def test_linked_batch_stop_and_deferred_scope(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import gallery
+
+    page = window.by_kind("Bookmarks")
+    listing = grid_listing(window, range(100, 240))
+    page.render(listing, cached_details={})
+    page.title_filter.setText("absent")
+    assert 239 not in page.view.numbers
+    started, release = Event(), Event()
+    seen = []
+
+    def lookup(cache, site, number, *, report):
+        seen.append(number)
+        if number == 100:
+            started.set()
+            assert release.wait(5)
+        return Mock(cover=None, links=[])
+
+    monkeypatch.setattr(gallery, "lookup", lookup)
+    page.linked_button.click()
+    qtbot.waitUntil(started.is_set)
+    control = next(
+        row for row in window.activity.controls if row.key is page.linked_job
+    )
+    control.stop.click()
+    release.set()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    assert seen == [100]
+    seen.clear()
+    page.linked_button.click()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive(), timeout=10000)
+    assert seen == list(range(100, 240))
+    assert 239 not in page.view.numbers
+
+
+def test_cover_gallery_wheel_and_late_images(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+
+    from empremote import images
+
+    ready, release = Event(), Event()
+
+    def download(url, timeout):
+        ready.set()
+        assert release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n3 1\n255\nabcdefghi"))
+
+    cached, late = SITE + "/cached.jpg", SITE + "/late.jpg"
+    window.cache.store_thumbnail(cached, b"P6\n1 2\n255\nabcdef")
+    window.cache.store_previews([SITE + "/image.jpg"], [late, cached])
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(images, "urlopen", download)
+    window.open_torrent(17)
+    cover = window.details.cover
+    qtbot.waitUntil(ready.is_set)
+    assert cover.navigation.isVisible()
+    assert cover.position.text() == "1 / 2"
+    cover.previous.click()
+    assert cover.position.text() == "2 / 2"
+    assert cover.pixmap().height() == 2
+    release.set()
+    qtbot.waitUntil(lambda: cover.position.text() == "2 / 3")
+    assert cover.pixmap().height() == 2
+
+    def wheel(delta):
+        pos = cover.rect().center()
+        event = QWheelEvent(
+            pos,
+            cover.mapToGlobal(pos),
+            QPoint(),
+            QPoint(0, delta),
+            Qt.NoButton,
+            Qt.NoModifier,
+            Qt.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(cover, event)
+        return event.isAccepted()
+
+    assert wheel(-120)
+    assert cover.position.text() == "3 / 3" and cover.pixmap().width() == 3
+    assert wheel(-120)
+    assert cover.position.text() == "1 / 3" and cover.pixmap().width() == 1
+    assert wheel(120)
+    assert cover.position.text() == "3 / 3"
+    cover.next.click()
+    assert cover.position.text() == "1 / 3"
+    assert window.details.data.cover == SITE + "/cover"
+    store_linked_fixture(window, 18)
+    window.cache.store_previews([SITE + "/extra-18.jpg"], [])
+    window.open_torrent(18)
+    qtbot.waitUntil(
+        lambda: len(cover.frames) == 1 and window.details.preview_job is None
+    )
+    assert cover.navigation.isHidden()
+    assert not wheel(-120)
+
+
+def test_previous_selection_download_cannot_change_gallery(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    started, release = Event(), Event()
+
+    def download(url, timeout):
+        started.set()
+        assert release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 2\n255\nabcdef"))
+
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(images, "urlopen", download)
+    store_linked_fixture(window, 18)
+    window.open_torrent(18)
+    qtbot.waitUntil(started.is_set)
+    window.open_torrent(17)
+    cover = window.details.cover
+    qtbot.waitUntil(lambda: len(cover.frames) == 2)
+    release.set()
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert cover.urls == {SITE + "/image.jpg"}
+    assert cover.position.text() == "1 / 2"
+
+
 def test_list_preview_download_and_reuse(window, qtbot, monkeypatch):
     window.cache.clear("thumbnails", report=Mock())
     store_fixture(window, 17, None)
@@ -379,7 +636,7 @@ def test_list_preview_download_and_reuse(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: dock.data is not None and dock.preview_job is None)
     assert not tree.images.child(0).icon(1).isNull()
     scan = Mock()
-    monkeypatch.setattr("empremote.torrents.scan_links", scan)
+    monkeypatch.setattr("empremote.gallery.scan_links", scan)
     dock.select(17)
     qtbot.waitUntil(lambda: dock.data is not None and dock.preview_job is None)
     assert not tree.images.child(0).icon(1).isNull()
@@ -418,7 +675,7 @@ def test_leave_during_scan(window, qtbot, monkeypatch):
         release.wait(5)
         return links
 
-    monkeypatch.setattr("empremote.torrents.scan_links", scan)
+    monkeypatch.setattr("empremote.gallery.scan_links", scan)
     window.open_torrent(17)
     qtbot.waitUntil(started.is_set)
     window.tabs.setCurrentWidget(window.status_page)

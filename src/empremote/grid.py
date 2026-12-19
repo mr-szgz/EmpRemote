@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from . import NO_PROFILE, tracker
 from .details import index_detail, lookup
+from .gallery import fetch_linked_images
 from .images import cover_orientation, image
 from .jobs import Job
 from .tags import Tags
@@ -713,6 +714,13 @@ class TorrentGrid(Browser):
         }
         self.selection()
         self.fetch_button = button(self.footer, "Fetch Images", self.fetch_images)
+        self.linked_button = button(
+            self.footer, "Fetch Linked Images", self.fetch_linked
+        )
+        self.linked_job = Job(
+            self, window.activity, background=True, pool=window.activity.linked_pool
+        )
+        self.linked_job.finished.connect(self.update_fetch_button)
         self.cover_queue = deque()
         self.awaiting_cache = set()
         self.view.cache_checked.connect(self.covers_checked)
@@ -853,6 +861,7 @@ class TorrentGrid(Browser):
             if number in self.cached_details
         )
         self.order_deferred()
+        self.update_fetch_button()
 
     def order_deferred(self):
         field, reverse = self.sort_order.currentData()
@@ -1045,11 +1054,9 @@ class TorrentGrid(Browser):
             self.prioritize_covers()
 
     def update_fetch_button(self):
-        self.fetch_button.setEnabled(
-            self.toolbar.isEnabledTo(self)
-            and self.view.count() > 0
-            and not self.view.loader.isActive()
-        )
+        available = self.toolbar.isEnabledTo(self) and self.total_rows() > 0
+        self.fetch_button.setEnabled(available and not self.view.loader.isActive())
+        self.linked_button.setEnabled(available and not self.linked_job.isActive())
 
     def images_finished(self):
         # A replacement grid can finish its cache check while old requests drain.
@@ -1115,6 +1122,19 @@ class TorrentGrid(Browser):
         )
         if self.cover_queue:
             self.start_images()
+
+    def fetch_linked(self):
+        rows = (
+            list(self.deferred.values())
+            if self.deferred
+            else [item.data(Qt.UserRole) for item in self.view.tracker_order]
+        )
+        self.linked_job.start(
+            "Fetch Linked Images",
+            partial(fetch_linked_images, self.window.cache, self.window.site(), rows),
+            None,
+        )
+        self.update_fetch_button()
 
     def fetch_images(self):
         self.finish_rows()

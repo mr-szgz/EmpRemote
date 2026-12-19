@@ -462,6 +462,27 @@ class Cache(QObject):
                 [key(json.dumps(links)), urls],
             )
 
+    def linked_metadata(self, site, numbers):
+        with self.db.cursor() as db:
+            rows = db.execute(
+                """
+                SELECT id, json_extract_string(payload, '$.cover'),
+                       json_extract(payload, '$.links')::VARCHAR[]
+                FROM details WHERE site=? AND id IN (SELECT unnest(?))
+                    AND json_exists(payload, '$.links')
+                """,
+                [site, numbers],
+            ).fetchall()
+            return {number: (cover, links) for number, cover, links in rows}
+
+    def cached_images(self, urls):
+        with self.db.cursor() as db:
+            rows = db.execute(
+                "SELECT url FROM (SELECT unnest(?) AS url) JOIN thumbnails ON source=sha256(url)",
+                [urls],
+            ).fetchall()
+            return {url for (url,) in rows}
+
     def previews(self, links):
         with self.db.cursor() as db:
             row = db.execute(
