@@ -320,7 +320,7 @@ class TorrentBatch(QObject):
             worker = TorrentWorker(self, pool, queue, operation, receive)
             self.workers.add(worker)
             worker.finished.connect(self.worker_finished)
-            worker.run(f"{title} · Worker {index + 1}")
+            worker.run(f"{title} (Worker {index + 1})")
 
     def processed(self, number, skipped):
         self.done += 1
@@ -444,7 +444,6 @@ class SizeFilter(QPushButton):
     def __init__(self):
         super().__init__("All sizes")
         self.setAccessibleName("Torrent size")
-        self.setToolTip("Select one or more total torrent sizes")
         menu = QMenu(self)
         self.setMenu(menu)
         menu.addAction("All sizes", self.clear)
@@ -519,8 +518,7 @@ class TorrentGrid(Browser):
         self.layout_mode.addItems(["Grid", "Masonry"])
         self.layout_mode.currentTextChanged.connect(self.view.set_layout)
         self.row.addWidget(self.layout_mode)
-        self.select_mode = QCheckBox("Select")
-        self.select_mode.setToolTip("Click each torrent to select or deselect it.")
+        self.select_mode = QCheckBox("Selection Mode")
         self.select_mode.toggled.connect(self.view.set_select_mode)
         self.row.addWidget(self.select_mode)
         button(self.row, "Select All", self.view.selectAll)
@@ -532,10 +530,10 @@ class TorrentGrid(Browser):
         )
         self.item_menu.addSeparator()
         for label, action in (
-            ("Add to Favourites", "add"),
-            ("Remove from Favourites", "remove"),
+            ("Bookmark", "add"),
+            ("Remove Bookmark", "remove"),
         ):
-            self.item_menu.addAction(label, partial(self.change_favourites, action))
+            self.item_menu.addAction(label, partial(self.change_bookmarks, action))
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self.show_item_menu)
         self.view.itemSelectionChanged.connect(self.selection)
@@ -557,16 +555,13 @@ class TorrentGrid(Browser):
         window.bookmarks_changed.connect(self.refresh_bookmarked)
         self.sort_order = QComboBox()
         self.sort_order.setAccessibleName("Sort torrents")
-        self.sort_order.setToolTip(
-            "Sort loaded torrents. Missing upload dates appear last."
-        )
         self.sort_order.addItem("Tracker order", ("tracker", False))
-        self.sort_order.addItem("Size · Largest first", ("size", True))
-        self.sort_order.addItem("Size · Smallest first", ("size", False))
-        self.sort_order.addItem("Title · A–Z", ("title", False))
-        self.sort_order.addItem("Title · Z–A", ("title", True))
-        self.sort_order.addItem("Uploaded · Newest first", ("uploaded", True))
-        self.sort_order.addItem("Uploaded · Oldest first", ("uploaded", False))
+        self.sort_order.addItem("Largest first", ("size", True))
+        self.sort_order.addItem("Smallest first", ("size", False))
+        self.sort_order.addItem("Title A–Z", ("title", False))
+        self.sort_order.addItem("Title Z–A", ("title", True))
+        self.sort_order.addItem("Newest uploads first", ("uploaded", True))
+        self.sort_order.addItem("Oldest uploads first", ("uploaded", False))
         self.sort_order.currentIndexChanged.connect(self.sort_rows)
         results = QWidget()
         layout = QVBoxLayout(results)
@@ -850,11 +845,11 @@ class TorrentGrid(Browser):
         url = f"{self.window.site()}/torrents.php?id={self.menu_number}"
         QDesktopServices.openUrl(QUrl(url))
 
-    def change_favourites(self, action):
+    def change_bookmarks(self, action):
         self.window.job.start(
-            "Update favourites",
+            "Update bookmarks",
             partial(
-                tracker.change_favourites,
+                tracker.change_bookmarks,
                 self.window.site(),
                 self.selected(),
                 action,

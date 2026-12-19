@@ -339,7 +339,7 @@ def scan_pages(
     return result
 
 
-def change_favourites(site, items, action, cache, *, report):
+def change_bookmarks(site, items, action, cache, *, report):
     with session() as client:
         response = client.get(site + BOOKMARKS, timeout=30)
         if stop_requested():
@@ -380,7 +380,7 @@ def change_favourites(site, items, action, cache, *, report):
                     return
             if action == "remove":
                 cache.remove_bookmarks(account, [item])
-            report(f"Checked favourite {item.number}", index + 1, len(items))
+            report(f"Checked bookmark for torrent {item.number}", index + 1, len(items))
             sleep(1)
         if stop_requested():
             return

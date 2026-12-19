@@ -6,8 +6,17 @@ from hashlib import sha256
 from importlib.metadata import distribution, version
 
 import qt_themes
-from PySide6.QtCore import QEvent, QEventLoop, QLockFile, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QActionGroup, QIcon
+from PySide6.QtCore import (
+    QEvent,
+    QEventLoop,
+    QLockFile,
+    QSettings,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
@@ -433,7 +442,7 @@ class Bookmarks(TorrentGrid):
             replace(old, grabbed=row.grabbed, snatched=row.snatched) != row
             for old, row in changes
         ):
-            # Removing a favourite changes row positions without making the
+            # Removing a bookmark changes row positions without making the
             # remaining bookmarks new downloads.
             existing = set(self.view.numbers)
             # Publish membership only after the replacement rows are in place.
@@ -648,7 +657,8 @@ class Window(QMainWindow):
         self.host.addItems([SITE, "https://www.emparadise.rs"])
         self.host.setCurrentText(self.settings.value("site", SITE))
         row.addWidget(self.host, 1)
-        button(row, "Sign in…", self.sign_in).setEnabled(not NO_PROFILE)
+        button(row, "Sign In", self.sign_in).setEnabled(not NO_PROFILE)
+        button(row, "Launch", lambda: QDesktopServices.openUrl(QUrl(self.site())))
         self.tabs = QTabWidget()
         self.tabs.setMovable(True)
         layout.addWidget(self.tabs)

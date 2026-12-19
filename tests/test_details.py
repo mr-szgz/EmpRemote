@@ -618,7 +618,7 @@ def test_index_reuses_torrent_and_manual_download(tmp_path, monkeypatch):
     session.assert_not_called()
 
 
-def test_removed_favourite_does_not_queue_existing_bookmarks(window):
+def test_removed_bookmark_does_not_queue_existing_bookmarks(window):
     page = window.pages[0]
     page.scanned(grid_listing(window, [18, 19, 20]), index_missing=False)
     page.scanned(grid_listing(window, [18, 20]))
@@ -732,7 +732,7 @@ def test_parallel_detail_index(window, qtbot, monkeypatch):
         assert "Index torrent details" in dock.progress.format()
         assert dock.bars[1].isHidden()
         for i in (1, 2):
-            assert f"Index torrent details · Worker {i}" in dock.log.toPlainText()
+            assert f"Index torrent details (Worker {i})" in dock.log.toPlainText()
         window.preferences.index_threads.setValue(3)
         window.preferences.save()
         assert dock.index_pool_size == 2
@@ -823,24 +823,24 @@ def test_grid_sort(window, grid_type, qtbot):
 
     page.view.numbers[30].setSelected(True)
     page.size_filter.checks[500, 1000].click()
-    assert order("Size · Largest first") == [31, 32, 30]
+    assert order("Largest first") == [31, 32, 30]
     assert [i.number for i in page.selected()] == [30]
     assert page.view.numbers[31].isHidden()
     assert not page.view.numbers[30].isHidden()
     page.size_filter.clear()
-    assert order("Size · Smallest first") == [30, 32, 31]
-    assert order("Title · A–Z") == [31, 30, 32]
-    assert order("Title · Z–A") == [32, 30, 31]
-    assert order("Uploaded · Newest first") == [30, 32, 31]
-    assert order("Uploaded · Oldest first") == [32, 30, 31]
+    assert order("Smallest first") == [30, 32, 31]
+    assert order("Title A–Z") == [31, 30, 32]
+    assert order("Title Z–A") == [32, 30, 31]
+    assert order("Newest uploads first") == [30, 32, 31]
+    assert order("Oldest uploads first") == [32, 30, 31]
     data.number = 31
     data.properties["Uploaded"] = "Jan 01 2026, 00:01"
     page.advance_index((data, False))
-    assert order("Uploaded · Oldest first") == [32, 31, 30]
-    order("Size · Largest first")
+    assert order("Oldest uploads first") == [32, 31, 30]
+    order("Largest first")
     page.add_rows(grid_listing(window, [33]).rows, prepend=True)
     page.add_rows(grid_listing(window, [34]).rows, prepend=True, offset=1)
-    assert order("Size · Largest first") == [31, 32, 33, 34, 30]
+    assert order("Largest first") == [31, 32, 33, 34, 30]
     assert order("Tracker order") == [33, 34, 30, 31, 32]
 
 
@@ -1445,8 +1445,8 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
     view.item(0).setSelected(True)
     view.item(1).setSelected(True)
     for index, number, label, action, numbers in [
-        (1, 18, "Add to Favourites", "add", [17, 18]),
-        (2, 19, "Remove from Favourites", "remove", [19]),
+        (1, 18, "Bookmark", "add", [17, 18]),
+        (2, 19, "Remove Bookmark", "remove", [19]),
     ]:
         pos = view.visualItemRect(view.item(index)).center()
         qtbot.mouseClick(view.viewport(), Qt.RightButton, pos=pos)
@@ -1461,7 +1461,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
         actions[label].trigger()
         page.item_menu.hide()
         _, operation, receive = start.call_args.args
-        assert operation.func is tracker.change_favourites
+        assert operation.func is tracker.change_bookmarks
         assert [row.number for row in operation.args[1]] == numbers
         assert operation.args[2] == action
         assert receive == window.pages[0].scanned
@@ -2045,7 +2045,7 @@ def test_image_queue_follows_grid_sort(window, qtbot, monkeypatch, automatic):
         page.fetch_button.click()
     qtbot.waitUntil(lambda: len(started) == 2)
     assert set(started) == {20, 21}
-    page.sort_order.setCurrentText("Title · Z–A")
+    page.sort_order.setCurrentText("Title Z–A")
     gates[21].set()
     qtbot.waitUntil(lambda: len(started) == 3)
     assert started[2] == 24

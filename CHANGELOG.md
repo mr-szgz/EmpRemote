@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a Launch button beside Sign In to open the selected tracker in the default browser.
+
+### Changed
+
+- Renamed the torrent menu actions to Bookmark and Remove Bookmark and updated activity messages to match.
+- Clarified the Selection Mode label, shortened sort options, and removed redundant tooltips from torrent grids.
+
 ## [0.17.1] - 2026-12-19
 
 ### Fixed
@@ -149,13 +158,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- Removed bulk bookmark cleanup. Add to Favourites and Remove from Favourites still apply to selected torrents.
+- Removed bulk bookmark cleanup. Bookmark and Remove Bookmark still apply to selected torrents.
 - Removed requests for torrent details pages and separate tag lists.
 
 ### Fixed
 
 - Excluded the file table header from the Files list and file counts in Torrent Details.
-- Stopped EmpRemote from downloading other bookmarks when removing a favourite.
+- Stopped EmpRemote from downloading other bookmarks when removing a bookmark.
 - Kept cached torrent files accessible after clearing torrent listings.
 - Skipped history entries and saved tabs that lacked both a download link and a cached file.
 
@@ -204,7 +213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added a bookmark count to the Bookmarks toolbar.
 - Added a Masonry layout alongside the default Grid layout for bookmarks, search results, and collages.
-- Added right-click actions to add or remove one or more torrents from Favourites, skipping torrents already in the requested state.
+- Added right-click actions to bookmark one or more torrents or remove their bookmarks, skipping torrents already in the requested state.
 
 ### Changed
 
@@ -218,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Removed the Load more and Load All buttons from Bookmarks.
-- Replaced the Remove selected button with Remove from Favourites in the context menu.
+- Replaced the Remove selected button with Remove Bookmark in the context menu.
 - Removed redundant tag instructions, the single Tags tab, and the repeated Settings heading.
 - Removed the old bookmark page loader and unused cache writes for search results and collage listings.
 - Removed captions and title tooltips from torrent covers.

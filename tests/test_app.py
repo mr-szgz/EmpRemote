@@ -185,7 +185,7 @@ def test_download_torrents(monkeypatch, tmp_path):
         ("remove", 123, []),
     ],
 )
-def test_mixed_favourites(monkeypatch, action, changed, remaining):
+def test_mixed_bookmarks(monkeypatch, action, changed, remaining):
     cache = app.Cache(app.cache_path())
     client = Mock()
     data = listing(client, Mock())
@@ -218,7 +218,7 @@ def test_mixed_favourites(monkeypatch, action, changed, remaining):
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     monkeypatch.setattr(tracker, "sleep", Mock())
     for _ in range(2):
-        result = tracker.change_favourites(SITE, items, action, cache, report=Mock())
+        result = tracker.change_bookmarks(SITE, items, action, cache, report=Mock())
         assert [item.number for item in result.rows] == remaining
     assert changes == [
         {"action": action, "type": "torrent", "auth": "fixture", "id": changed}
@@ -474,7 +474,7 @@ def test_activity_logs_duckdb_exception(qtbot):
     window = QMainWindow()
     qtbot.addWidget(window)
     dock = Activity(window)
-    dock.begin(1, "Fetch Images · Worker 1", background=True, log_only=True)
+    dock.begin(1, "Fetch Images (Worker 1)", background=True, log_only=True)
     with (
         duckdb.connect(":memory:") as db,
         pytest.raises(duckdb.CatalogException) as exc,
@@ -659,10 +659,10 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     first.pages[0].hide_snatched.click()
     first.pages[0].hide_grabbed.click()
     grids = {
-        "Bookmarks": ("Masonry", "Title · Z–A"),
-        "Notifications": ("Masonry", "Title · A–Z"),
-        "Collages": ("Grid", "Size · Smallest first"),
-        "Search": ("Masonry", "Uploaded · Newest first"),
+        "Bookmarks": ("Masonry", "Title Z–A"),
+        "Notifications": ("Masonry", "Title A–Z"),
+        "Collages": ("Grid", "Smallest first"),
+        "Search": ("Masonry", "Newest uploads first"),
     }
     for page in first.pages:
         layout, sort = grids[page.kind]
