@@ -39,11 +39,24 @@ class Job(QTimer):
     def report(self, message, done=0, total=0, *, step=None):
         self.events.put((message, done, total, step))
 
-    def start(self, name, operation, receive, *, advance=None):
-        if not self.background:
-            self.controls.setEnabled(False)
+    def start(self, name, operation, receive, *, advance=None, lock_ui=None):
+        if self.isActive():
+            concurrent = Job(
+                self.controls, self.activity, background=self.background, pool=self.pool
+            )
+            concurrent.finished.connect(concurrent.deleteLater)
+            return concurrent.start(
+                name, operation, receive, advance=advance, lock_ui=lock_ui
+            )
+        if lock_ui is None:
+            lock_ui = not self.background
         self.activity.begin(
-            self, name, self.background, pool=self.pool, log_only=self.log_only
+            self,
+            name,
+            self.background,
+            pool=self.pool,
+            log_only=self.log_only,
+            locked=self.controls if lock_ui else None,
         )
         self.receive = receive
         self.advance = advance
@@ -52,6 +65,7 @@ class Job(QTimer):
         self.ready = Event()
         self.ready.set()
         self.submit(operation)
+        return self
 
     @property
     def cancelled(self):
@@ -80,8 +94,6 @@ class Job(QTimer):
         self.stop()
         self.pending = None
         self.error = error
-        if not self.background:
-            self.controls.setEnabled(True)
         self.activity.finish(self, error, cancelled=self.cancelled and error is None)
         self.finished.emit()
 
@@ -126,7 +138,9 @@ class Job(QTimer):
                 self.future = None
                 super().start(delay)
                 return
+        receive = self.receive
+        cancelled = self.cancelled
         self.finish(future.exception())
         result = future.result()
-        if not self.cancelled and self.receive is not None:
-            self.receive(result)
+        if not cancelled and receive is not None:
+            receive(result)

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-19
+
+### Changed
+
+- Kept tabs, filters, and selection available while updating bookmarks, removing snatched bookmarks, clearing notifications, opening torrents, or downloading files.
+- Gave overlapping batches separate progress and controls in Activity. Each batch keeps its original selection and download destination.
+
+### Fixed
+
+- Kept completed notification clears in sync across open groups after Stop, leaving unprocessed notifications intact.
+- Prevented simultaneous downloads of the same torrent from choosing the same filename.
+
 ## [0.25.0] - 2026-12-19
 
 ### Added

@@ -1,5 +1,6 @@
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import replace
 from functools import partial
 from hashlib import sha256
@@ -281,27 +282,15 @@ class NotificationActions:
             not NO_PROFILE
             and count > 0
             and not self.window.notifications.pages_job.isActive()
+            and not any(
+                item.download in self.window.notifications.clearing
+                for item in self.selected()
+            )
         )
 
     def clear_selected(self):
-        links = [self.listing.clear_links[item.download] for item in self.selected()]
-        completed = set()
-        # Job skips its result callback on Stop. Apply completed clears even then.
-        self.window.job.finished.connect(
-            partial(self.window.notifications.cleared, completed),
-            Qt.ConnectionType.SingleShotConnection,
-        )
-        self.window.job.start(
-            "Clear selected notifications",
-            partial(
-                tracker.clear_notifications,
-                self.listing,
-                links,
-                self.window.cache,
-                completed.add,
-            ),
-            None,
-        )
+        downloads = [item.download for item in self.selected()]
+        self.window.notifications.start_clear(self.listing, downloads)
 
 
 class NotificationGroup(NotificationActions, Collage):
@@ -379,10 +368,42 @@ class Notifications(CachedGrid, NotificationActions, Collages):
     page_received = Signal(object)
 
     def __init__(self, window):
+        self.clearing = set()
         super().__init__(window)
         self.pages_job = Job(self.refresh_button, window.activity)
         self.page_received.connect(self.show_batch)
         self.pages_job.finished.connect(self.scan_finished)
+
+    def start_clear(self, listing, downloads):
+        links = [listing.clear_links[download] for download in downloads]
+        self.clearing.update(downloads)
+        self.refresh_button.setEnabled(False)
+        self.update_clear_buttons()
+        completed = set()
+        job = self.window.start_batch(
+            "Clear selected notifications",
+            partial(
+                tracker.clear_notifications,
+                listing,
+                links,
+                self.window.cache,
+                completed.add,
+            ),
+            None,
+        )
+        # Stop skips the result callback, but completed clears still apply.
+        job.finished.connect(partial(self.finish_clear, downloads, completed))
+
+    def finish_clear(self, downloads, completed):
+        self.clearing.difference_update(downloads)
+        self.refresh_button.setEnabled(not self.clearing)
+        self.cleared(completed)
+        self.update_clear_buttons()
+
+    def update_clear_buttons(self):
+        for tab in self.window.tab_widgets():
+            if isinstance(tab, NotificationActions):
+                tab.update_clear_button()
 
     def refresh(self):
         self.finish_rows()
@@ -402,9 +423,7 @@ class Notifications(CachedGrid, NotificationActions, Collages):
             ),
             self.render,
         )
-        for tab in self.window.tab_widgets():
-            if isinstance(tab, NotificationActions):
-                tab.update_clear_button()
+        self.update_clear_buttons()
 
     def show_batch(self, page):
         if self.pages_job.cancelled or not self.pages_job.isActive():
@@ -444,9 +463,7 @@ class Notifications(CachedGrid, NotificationActions, Collages):
                 tracker.cached_notifications(self.window.site(), self.window.cache)
             )
         self.window.update_connection()
-        for tab in self.window.tab_widgets():
-            if isinstance(tab, NotificationActions):
-                tab.update_clear_button()
+        self.update_clear_buttons()
 
     def cleared(self, links):
         if not links:
@@ -459,18 +476,22 @@ class Notifications(CachedGrid, NotificationActions, Collages):
             ]
             if rows:
                 remaining.append((name, rows))
-        self.render(
-            replace(
-                listing,
-                rows=remaining,
-                clear_links={
-                    download: link
-                    for download, link in listing.clear_links.items()
-                    if link not in links
-                },
-            ),
-            cached_details=self.cached_details,
-        )
+        with ExitStack() as views:
+            for tab in self.window.tab_widgets():
+                if isinstance(tab, NotificationActions):
+                    views.enter_context(tab.preserve_view())
+            self.render(
+                replace(
+                    listing,
+                    rows=remaining,
+                    clear_links={
+                        download: link
+                        for download, link in listing.clear_links.items()
+                        if link not in links
+                    },
+                ),
+                cached_details=self.cached_details,
+            )
 
     def render(self, listing, *, cached_details=None):
         group = self.collection.currentText()
@@ -575,6 +596,12 @@ class Bookmarks(CachedGrid, TorrentGrid):
         self.streamed += len(rows)
         self.update_count()
 
+    def start_update(self, name, operation, receive):
+        self.refresh_button.setEnabled(False)
+        self.remove_snatched_button.setEnabled(False)
+        self.window.connection.setEnabled(False)
+        self.pages_job.start(name, operation, receive, lock_ui=False)
+
     def apply_bookmark_change(self, listing):
         if self.listing is None and self.window.tabs.currentWidget() is not self:
             if self.restore_job.isActive():
@@ -604,16 +631,17 @@ class Bookmarks(CachedGrid, TorrentGrid):
             # remaining bookmarks new downloads.
             existing = set(self.view.numbers)
             # Publish membership only after the replacement rows are in place.
-            super().reset()
-            self.listing = listing
-            self.add_rows(listing.rows, index_missing=False)
-            if index_missing:
-                self.index_numbers.extend(
-                    n
-                    for n in self.view.numbers
-                    if n not in existing and n not in self.tags.indexed
-                )
-            self.update_count()
+            with self.preserve_view():
+                super().reset()
+                self.listing = listing
+                self.add_rows(listing.rows, index_missing=False)
+                if index_missing:
+                    self.index_numbers.extend(
+                        n
+                        for n in self.view.numbers
+                        if n not in existing and n not in self.tags.indexed
+                    )
+                self.update_count()
             return
         self.window.cache.store_sources(self.window.site(), [row for _, row in changes])
         for _, row in changes:
@@ -662,10 +690,10 @@ class Bookmarks(CachedGrid, TorrentGrid):
             )
             == QMessageBox.Yes
         ):
-            self.start_scan(
+            self.start_update(
                 self.remove_snatched_button.text(),
                 partial(tracker.remove_snatched, self.window.site(), self.window.cache),
-                index_missing=False,
+                partial(self.scanned, index_missing=False),
             )
 
     def refresh(self, *, index_missing=True):
@@ -841,6 +869,7 @@ class Window(QMainWindow):
         self.host.currentTextChanged.connect(self.reset)
         self.host.currentTextChanged.connect(self.change_site)
         self.job = Job(panel, self.activity)
+        self.batches = set()
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
             self.restoreState(self.settings.value("layout"))
@@ -970,9 +999,24 @@ class Window(QMainWindow):
         if isinstance(tab, (Bookmarks, Notifications)):
             tab.restore(scan=False)
 
+    def start_batch(self, name, operation, receive):
+        job = Job(self.centralWidget(), self.activity)
+        self.batches.add(job)
+        self.update_connection()
+        job.finished.connect(self.batch_finished)
+        job.start(name, operation, receive, lock_ui=False)
+        return job
+
+    def batch_finished(self):
+        job = self.sender()
+        self.batches.remove(job)
+        self.update_connection()
+        job.deleteLater()
+
     def update_connection(self):
         self.connection.setEnabled(
-            not self.pages[0].pages_job.isActive()
+            not self.batches
+            and not self.pages[0].pages_job.isActive()
             and not self.notifications.pages_job.isActive()
         )
 

@@ -26,6 +26,7 @@ class Task:
     background: bool
     pool: ThreadPoolExecutor
     log_only: bool
+    locked: QWidget | None = None
     paused: bool = False
     ending: str = ""
     done: int = 0
@@ -129,10 +130,19 @@ class Activity(QDockWidget):
         self.log.appendPlainText(f"{stamp}  {text}")
         self.scroll_to_bottom()
 
-    def begin(self, key, name, background=False, *, pool=None, log_only=False):
+    def begin(
+        self, key, name, background=False, *, pool=None, log_only=False, locked=None
+    ):
+        if locked is not None:
+            locked.setEnabled(False)
         self.clock.start()
         self.active[key] = Task(
-            name, monotonic(), background, self.pool if pool is None else pool, log_only
+            name,
+            monotonic(),
+            background,
+            self.pool if pool is None else pool,
+            log_only,
+            locked,
         )
         self.update_task(key, "Started")
 
@@ -148,6 +158,10 @@ class Activity(QDockWidget):
 
     def finish(self, key, error=None, *, cancelled=False):
         task = self.active.pop(key)
+        if task.locked is not None and not any(
+            other.locked is task.locked for other in self.active.values()
+        ):
+            task.locked.setEnabled(True)
         if self.index_pool_size != self.index_threads:
             self.configure_index_threads(self.index_threads)
         if self.image_pool_size != self.image_threads:

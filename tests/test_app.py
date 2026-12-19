@@ -626,6 +626,39 @@ def test_batch_controls_during_request(qtbot, action):
     assert row.isHidden()
 
 
+def test_overlapping_batch_locks(qtbot):
+    from threading import Event
+
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote.activity import Activity
+    from empremote.grid import TorrentBatch
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dock = Activity(window, threads=2)
+    batch = TorrentBatch(window, dock)
+    release = Event()
+    results = []
+
+    def work(number, done, total, *, report):
+        assert release.wait(5)
+        return number
+
+    batch.start("Locked", dock.pool, 1, [(1,)], work, results.append, lock_ui=True)
+    other = batch.start(
+        "Unlocked", dock.pool, 1, [(2,)], work, results.append, lock_ui=False
+    )
+    assert len(dock.controls) == 2
+    assert not window.isEnabled()
+    other.cancel_sequence()
+    assert not window.isEnabled()
+    release.set()
+    qtbot.waitUntil(lambda: not dock.active)
+    assert window.isEnabled()
+    assert results == [1]
+
+
 def test_pause_queued_job_releases_pool_for_other_work(qtbot):
     from threading import Event
 

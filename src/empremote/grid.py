@@ -1,4 +1,5 @@
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from functools import cached_property, partial
@@ -338,12 +339,38 @@ class TorrentBatch(QObject):
             else:
                 worker.clear_sequence()
 
-    def start(self, title, pool, threads, items, operation, receive, *, shared=False):
+    def start(
+        self,
+        title,
+        pool,
+        threads,
+        items,
+        operation,
+        receive,
+        *,
+        shared=False,
+        lock_ui=False,
+    ):
+        if self.isActive():
+            concurrent = TorrentBatch(self.parent(), self.activity)
+            concurrent.finished.connect(concurrent.deleteLater)
+            return concurrent.start(
+                title,
+                pool,
+                threads,
+                items,
+                operation,
+                receive,
+                shared=shared,
+                lock_ui=lock_ui,
+            )
         self.done = 0
         self.error = None
         self.cancelled = False
         self.total = len(items)
-        self.activity.begin(self, title, True, pool=pool)
+        self.activity.begin(
+            self, title, True, pool=pool, locked=self.parent() if lock_ui else None
+        )
         count = min(self.total, threads)
         self.activity.update_task(self, f"Started {count} workers", 0, self.total)
         for index in range(count):
@@ -352,6 +379,7 @@ class TorrentBatch(QObject):
             self.workers.add(worker)
             worker.finished.connect(self.worker_finished)
             worker.run(f"{title} (Worker {index + 1})")
+        return self
 
     def processed(self, number, skipped):
         self.done += 1
@@ -408,9 +436,13 @@ class Browser(QWidget):
         self.body.addWidget(self.toolbar)
 
     def connect_view(self):
-        self.view.itemSelectionChanged.connect(self.window.selection_changed)
-        self.view.currentItemChanged.connect(lambda: self.window.selection_changed())
+        self.view.itemSelectionChanged.connect(self.selection_changed)
+        self.view.currentItemChanged.connect(self.selection_changed)
         self.view.itemDoubleClicked.connect(self.open_item)
+
+    def selection_changed(self):
+        if self.window.tabs.currentWidget() is self:
+            self.window.selection_changed()
 
     def add_navigation(self, row):
         row.addStretch()
@@ -573,11 +605,14 @@ class TorrentGrid(Browser):
             not NO_PROFILE
         )
         self.item_menu.addSeparator()
+        self.bookmark_actions = []
         for label, action in (
             ("Bookmark", "add"),
             ("Remove Bookmark", "remove"),
         ):
-            self.item_menu.addAction(label, partial(self.change_bookmarks, action))
+            self.bookmark_actions.append(
+                self.item_menu.addAction(label, partial(self.change_bookmarks, action))
+            )
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self.show_item_menu)
         self.view.itemSelectionChanged.connect(self.selection)
@@ -704,6 +739,32 @@ class TorrentGrid(Browser):
     def clear_pending_index(self):
         self.index_timer.stop()
         self.index_numbers.clear()
+
+    @contextmanager
+    def preserve_view(self):
+        # Capture the user's current view at completion, not the batch's targets.
+        selected = {row.number for row in self.selected()}
+        scroll = self.view.verticalScrollBar().value()
+        title = self.title_filter.text()
+        tags = self.tags
+        included, excluded = tags.included.copy(), tags.excluded.copy()
+        exclusive, query = tags.exclusive, tags.search.text()
+        yield
+        self.title_filter.setText(title)
+        tags.search.setText(query)
+        tags.included = included.intersection(tags.items)
+        tags.excluded = excluded.intersection(tags.items)
+        names = tags.included | tags.excluded
+        if exclusive in tags.items:
+            tags.exclusive = exclusive
+            names.add(exclusive)
+        if names:
+            tags.apply(names)
+        for number in selected.intersection(self.view.numbers):
+            item = self.view.numbers[number]
+            if not item.isHidden():
+                item.setSelected(True)
+        self.view.verticalScrollBar().setValue(scroll)
 
     def clear_grid(self):
         self.fill_timer.stop()
@@ -1091,6 +1152,8 @@ class TorrentGrid(Browser):
             self.view.setCurrentItem(item)
             item.setSelected(True)
         self.menu_number = self.item_id(item)
+        for action in self.bookmark_actions:
+            action.setEnabled(not self.window.pages[0].pages_job.isActive())
         self.item_menu.popup(self.view.viewport().mapToGlobal(position))
 
     def open_in_browser(self):
@@ -1098,7 +1161,8 @@ class TorrentGrid(Browser):
         QDesktopServices.openUrl(QUrl(url))
 
     def change_bookmarks(self, action):
-        self.window.job.start(
+        bookmarks = self.window.pages[0]
+        bookmarks.start_update(
             "Update bookmarks",
             partial(
                 tracker.change_bookmarks,
@@ -1107,28 +1171,29 @@ class TorrentGrid(Browser):
                 action,
                 self.window.cache,
             ),
-            self.window.pages[0].apply_bookmark_change,
+            bookmarks.apply_bookmark_change,
         )
 
     def save(self, *, open_after=False, choose_folder=False):
-        folder = self.window.preferences.downloads_folder
+        items = self.selected()
+        listing = self.listing
+        window = self.window
+        folder = window.preferences.downloads_folder
         if choose_folder:
             folder = QFileDialog.getExistingDirectory(self, "Download torrents", folder)
             if not folder:
                 return
-        self.window.job.start(
+        window.start_batch(
             "Open torrents" if open_after else "Download torrents",
             partial(
                 tracker.download_torrents,
-                self.listing,
-                self.selected(),
+                listing,
+                items,
                 Path(folder),
-                cache=self.window.cache,
+                cache=window.cache,
                 open_after=open_after,
             ),
-            lambda n: self.window.statusBar().showMessage(
-                f"Saved {n} to {folder}", 5000
-            ),
+            lambda n: window.statusBar().showMessage(f"Saved {n} to {folder}", 5000),
         )
 
     def start_index(self):

@@ -1260,6 +1260,137 @@ def test_grid_size_filter(window, qtbot):
     assert visible() == {4, 5}
 
 
+def test_job_lock_ownership(window, qtbot):
+    from threading import Event
+
+    from empremote.jobs import Job
+
+    window.preferences.threads.setValue(3)
+    window.preferences.save()
+    panel = window.centralWidget()
+    first, second = Event(), Event()
+    received = []
+
+    def work(*, report):
+        report("Working", 1, 2)
+        assert first.wait(5)
+        return "first"
+
+    shared = window.job
+    shared.start("First", work, received.append, lock_ui=False)
+    assert panel.isEnabled()
+    other = shared.start("Second", lambda report: second.wait(5), received.append)
+    assert other is not shared and not panel.isEnabled()
+    assert shared in window.activity.active and other in window.activity.active
+    first.set()
+    qtbot.waitUntil(lambda: received == ["first"])
+    assert not panel.isEnabled()
+    background = Job(panel, window.activity, background=True)
+    background.start("Third", lambda report: True, None, lock_ui=True)
+    qtbot.waitUntil(lambda: not background.isActive())
+    assert not panel.isEnabled()
+    second.set()
+    qtbot.waitUntil(panel.isEnabled)
+    assert received == ["first", True]
+
+
+def test_overlapping_downloads(window, qtbot, monkeypatch, tmp_path):
+    from threading import Event
+
+    from PySide6.QtWidgets import QFileDialog
+
+    window.preferences.threads.setValue(2)
+    window.preferences.downloads.setText(str(tmp_path))
+    window.preferences.save()
+    page = window.by_kind("Collages")
+    window.tabs.setCurrentWidget(page)
+    page.render(
+        tracker.Listing(
+            window.site(), [("Group", grid_listing(window, [30, 31]).rows)], {}
+        )
+    )
+    other = tmp_path / "picked"
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(other))
+    release = Event()
+    calls = []
+
+    def download(listing, items, folder, *, cache, open_after, report):
+        report("Saving", 1, 2)
+        if open_after:
+            assert release.wait(5)
+        calls.append(([row.number for row in items], folder, open_after))
+        return len(items)
+
+    monkeypatch.setattr(tracker, "download_torrents", download)
+    page.view.numbers[30].setSelected(True)
+    page.open_torrent.click()
+    (first,) = window.batches
+    assert page.view.isEnabled() and window.tabs.isEnabled()
+    page.title_filter.setText("31")
+    page.view.numbers[31].setSelected(True)
+    page.download_to_folder.click()
+    assert len(window.batches) == 2
+    window.tabs.setCurrentWidget(window.status_page)
+    qtbot.waitUntil(lambda: len(window.batches) == 1)
+    assert calls == [([31], other, False)]
+    assert window.activity.active[first].name == "Open torrents"
+    assert window.activity.active[first].done == 1
+    release.set()
+    qtbot.waitUntil(lambda: not window.batches)
+    assert calls[-1] == ([30], tmp_path, True)
+    assert window.tabs.currentWidget() is window.status_page
+
+
+@pytest.mark.parametrize("action", ["add", "remove", "bulk"])
+def test_bookmark_batch_keeps_current_view(window, qtbot, monkeypatch, action):
+    from threading import Event
+
+    bookmarks = window.by_kind("Bookmarks")
+    search = window.by_kind("Search")
+    initial = [30, 31] if action == "add" else [32, 30, 31]
+    updated = [32, 30, 31] if action == "add" else [30, 31]
+    bookmarks.scanned(grid_listing(window, initial), index_missing=False)
+    search.add_rows(grid_listing(window, [30, 31, 32]).rows, index_missing=False)
+    window.tabs.setCurrentWidget(search)
+    release = Event()
+    targets = []
+    result = grid_listing(window, updated)
+
+    def change(site, items, mode, cache, *, report):
+        assert release.wait(5)
+        targets.append(([item.number for item in items], mode))
+        return result
+
+    if action == "bulk":
+        monkeypatch.setattr(
+            app.QMessageBox, "question", lambda *a, **kw: app.QMessageBox.Yes
+        )
+        monkeypatch.setattr(
+            tracker,
+            "remove_snatched",
+            lambda site, cache, report: change(site, [], "bulk", cache, report=report),
+        )
+        bookmarks.remove_snatched_button.click()
+    else:
+        monkeypatch.setattr(tracker, "change_bookmarks", change)
+        search.view.numbers[32].setSelected(True)
+        search.change_bookmarks(action)
+        search.view.clearSelection()
+    assert window.tabs.isEnabled() and bookmarks.toolbar.isEnabled()
+    assert bookmarks.pages_job in window.activity.active
+    window.tabs.setCurrentWidget(bookmarks)
+    bookmarks.title_filter.setText("31")
+    bookmarks.view.numbers[31].setSelected(True)
+    release.set()
+    qtbot.waitUntil(lambda: not bookmarks.pages_job.isActive())
+    assert targets == [([] if action == "bulk" else [32], action)]
+    assert window.tabs.currentWidget() is bookmarks
+    assert bookmarks.title_filter.text() == "31"
+    assert bookmarks.view.numbers[31].isSelected()
+    assert window.bookmark_ids == set(updated)
+    assert set(bookmarks.view.numbers) == set(updated)
+
+
 def test_torrent_download_buttons(window, qtbot, monkeypatch, tmp_path):
     from PySide6.QtWidgets import QFileDialog
 
@@ -1281,11 +1412,11 @@ def test_torrent_download_buttons(window, qtbot, monkeypatch, tmp_path):
     launch = Mock()
     monkeypatch.setattr(tracker.os, "startfile", launch)
     page.download.click()
-    qtbot.waitUntil(lambda: not window.job.isActive())
+    qtbot.waitUntil(lambda: not window.batches)
     assert (tmp_path / "17.torrent").read_bytes() == blob
     launch.assert_not_called()
     page.open_torrent.click()
-    qtbot.waitUntil(lambda: not window.job.isActive())
+    qtbot.waitUntil(lambda: not window.batches)
     picker.assert_not_called()
     copy = tmp_path / "17 (1).torrent"
     launch.assert_called_once_with(copy)
@@ -1293,7 +1424,7 @@ def test_torrent_download_buttons(window, qtbot, monkeypatch, tmp_path):
     copy.unlink()
     assert window.cache.torrent_by_key(source) == blob
     page.download_to_folder.click()
-    qtbot.waitUntil(lambda: not window.job.isActive())
+    qtbot.waitUntil(lambda: not window.batches)
     picker.assert_called_once_with(page, "Download torrents", str(tmp_path))
     assert (other / "17.torrent").read_bytes() == blob
     assert window.preferences.downloads_folder == str(tmp_path)
@@ -1486,7 +1617,8 @@ def test_notifications(window, qtbot, monkeypatch):
     group_tab.view.numbers[18].setSelected(True)
     assert group_tab.clear_button.text() == "Clear Notifications (2)"
     group_tab.clear_button.click()
-    qtbot.waitUntil(lambda: not window.job.isActive())
+    assert window.tabs.isEnabled()
+    qtbot.waitUntil(lambda: not window.batches)
     confirm.assert_not_called()
     assert [call.args[0] for call in client.get.call_args_list] == [
         url,
@@ -1530,6 +1662,10 @@ def test_stop_during_notification_clear(window, qtbot, monkeypatch):
     from urllib.parse import urlsplit
 
     page = window.notifications
+    window.preferences.threads.setValue(2)
+    window.preferences.save()
+    cleared = Mock(wraps=page.cleared)
+    monkeypatch.setattr(page, "cleared", cleared)
     rows = grid_listing(window, [17, 18]).rows
     listing = tracker.Listing(
         window.site() + tracker.NOTIFICATIONS,
@@ -1560,11 +1696,21 @@ def test_stop_during_notification_clear(window, qtbot, monkeypatch):
     page.view.selectAll()
     page.clear_button.click()
     qtbot.waitUntil(requested.is_set)
-    window.job.cancel_sequence()
-    finish.set()
+    assert window.tabs.isEnabled()
+    page.view.clearSelection()
+    page.view.numbers[18].setSelected(True)
+    window.tabs.setCurrentWidget(window.status_page)
+    (clearing,) = window.batches
+    window.job.start("Unrelated", lambda report: 1, None, lock_ui=False)
     qtbot.waitUntil(lambda: not window.job.isActive())
+    cleared.assert_not_called()
+    clearing.cancel_sequence()
+    finish.set()
+    qtbot.waitUntil(lambda: not window.batches)
     client.get.assert_called_once()
+    cleared.assert_called_once_with({"/clear/17"})
     assert list(page.view.numbers) == [18]
+    assert page.view.numbers[18].isSelected()
     assert tracker.cached_notifications(window.site(), window.cache) == page.listing
 
 
@@ -1712,7 +1858,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
     open_url = Mock()
     monkeypatch.setattr(QDesktopServices, "openUrl", open_url)
     start = Mock()
-    monkeypatch.setattr(window.job, "start", start)
+    monkeypatch.setattr(window.pages[0].pages_job, "start", start)
     view = page.view
     view.item(0).setSelected(True)
     view.item(1).setSelected(True)
@@ -1733,6 +1879,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
         actions[label].trigger()
         page.item_menu.hide()
         _, operation, receive = start.call_args.args
+        assert start.call_args.kwargs["lock_ui"] is False
         assert operation.func is tracker.change_bookmarks
         assert [row.number for row in operation.args[1]] == numbers
         assert operation.args[2] == action

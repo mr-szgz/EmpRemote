@@ -561,13 +561,15 @@ def download_torrents(listing, items, folder, *, report, cache, open_after=False
         if result is None:
             continue
         data, _ = result
-        path = folder / f"{item.number}.torrent"
-        copy = 1
-        while path.exists():
-            path = folder / f"{item.number} ({copy}).torrent"
-            copy += 1
-        with path.open("xb") as file:
-            file.write(data)
+        # Two batches can save the same torrent to the same folder.
+        with _downloads_lock:
+            path = folder / f"{item.number}.torrent"
+            copy = 1
+            while path.exists():
+                path = folder / f"{item.number} ({copy}).torrent"
+                copy += 1
+            with path.open("xb") as file:
+                file.write(data)
         if open_after:
             os.startfile(path)
         saved += 1
