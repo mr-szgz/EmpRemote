@@ -4,12 +4,13 @@ from datetime import datetime
 from time import monotonic
 from traceback import extract_tb
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
     QHBoxLayout,
+    QLabel,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -25,14 +26,14 @@ class Task:
     background: bool
     pool: ThreadPoolExecutor
     log_only: bool
+    paused: bool = False
+    ending: str = ""
     done: int = 0
     total: int = 0
     step: tuple[str, int, int] | None = None
 
 
 class Activity(QDockWidget):
-    stop_requested = Signal()
-
     def __init__(self, window, threads=1, image_threads=4, index_threads=1):
         super().__init__("Activity", window)
         self.setObjectName("activity")
@@ -52,9 +53,6 @@ class Activity(QDockWidget):
         layout.setContentsMargins(4, 0, 4, 4)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
-        self.stop_button = QPushButton("Stop")
-        self.stop_button.clicked.connect(self.stop_all)
-        buttons.addWidget(self.stop_button)
         buttons.addStretch()
         self.clear_button = QPushButton("Clear logs")
         buttons.addWidget(self.clear_button)
@@ -66,27 +64,34 @@ class Activity(QDockWidget):
         self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.log.verticalScrollBar().rangeChanged.connect(self.scroll_to_bottom)
-        self.bars = (QProgressBar(), QProgressBar())
-        for bar in self.bars:
-            bar.setMinimumHeight(22)
-            layout.addWidget(bar)
-        self.bars[1].hide()
+        self.rows = QVBoxLayout()
+        layout.addLayout(self.rows)
+        self.bars = []
+        self.controls = []
+        self.labels = []
+        self.add_row()
+        self.add_row()
         layout.addWidget(self.log, stretch=1)
         self.progress = self.bars[0]
         self.progress.setValue(0)
         self.progress.setFormat("Idle")
+        self.progress.show()
 
-    def stop_all(self):
-        self.stop_requested.emit()
-        for pool in (self.pool, self.image_pool, self.index_pool):
-            pool.shutdown(wait=False, cancel_futures=True)
-        self.pool = ThreadPoolExecutor(max_workers=self.pool_size)
-        self.image_pool = ThreadPoolExecutor(max_workers=self.image_pool_size)
-        self.index_pool = ThreadPoolExecutor(max_workers=self.index_pool_size)
-        # Batches cancel their own log-only workers and may finish synchronously.
-        for job, task in tuple(self.active.items()):
-            if not task.log_only:
-                job.cancel_sequence()
+    def add_row(self):
+        row = QHBoxLayout()
+        self.rows.addLayout(row)
+        controls = QueueControls(self)
+        row.addWidget(controls)
+        self.controls.append(controls)
+        label = QLabel()
+        label.hide()
+        row.addWidget(label)
+        self.labels.append(label)
+        bar = QProgressBar()
+        bar.setMinimumHeight(22)
+        row.addWidget(bar, 1)
+        bar.hide()
+        self.bars.append(bar)
 
     def configure_threads(self, threads):
         self.threads = threads
@@ -152,6 +157,8 @@ class Activity(QDockWidget):
         result = "Completed" if error is None else f"Failed ({type(error).__name__})"
         if cancelled:
             result = "Cancelled"
+        elif task.ending == "Clearing" and error is None:
+            result = "Cleared"
         self.write(f"[{task.name}] {result} in {monotonic() - task.start:.2f}s")
         if error is not None:
             self.write(f"    {error}")
@@ -161,7 +168,12 @@ class Activity(QDockWidget):
             self.display()
         else:
             self.clock.stop()
-            self.bars[1].hide()
+            for controls in self.controls:
+                controls.unbind()
+            for label in self.labels:
+                label.hide()
+            for bar in self.bars[1:]:
+                bar.hide()
             self.progress.setRange(0, 100)
             self.progress.setValue(100 if result == "Completed" else 0)
             self.progress.setFormat(f"{task.name}   {result}")
@@ -172,19 +184,79 @@ class Activity(QDockWidget):
     def display(self):
         # Keep foreground operations visible while previous covers finish.
         tasks = sorted(
-            (item for item in self.active.values() if not item.log_only),
-            key=lambda item: item.background,
+            ((key, item) for key, item in self.active.items() if not item.log_only),
+            key=lambda pair: pair[1].background,
         )
-        task = tasks[0]
+        task = tasks[0][1]
         duration = int(monotonic() - task.start)
         self.status.showMessage(f"{task.name}  {duration // 60:02}:{duration % 60:02}")
-        rows = [(item.name, item.done, item.total) for item in tasks[:2]]
+        rows = []
+        for index, (key, item) in enumerate(tasks):
+            if index == len(self.bars):
+                self.add_row()
+            self.controls[index].bind(key, item)
+            state = item.ending or ("Paused" if item.paused else "")
+            name = f"{item.name} ({state})" if state else item.name
+            rows.append((name, item.done, item.total))
+        for controls in self.controls[len(tasks) :]:
+            controls.unbind()
         if len(rows) == 1 and task.step is not None:
             rows.append(task.step)
-        for bar, (name, done, total) in zip(self.bars, rows):
+        # Qt hides the bar text while the total is unknown.
+        for label, bar, (name, done, total) in zip(self.labels, self.bars, rows):
+            label.setText(name)
+            label.setVisible(total == 0)
             bar.setRange(0, total)
             bar.setValue(done)
             bar.setFormat(f"{name}   %v / %m   (%p%)")
             bar.show()
+        for label in self.labels[len(rows) :]:
+            label.hide()
         for bar in self.bars[len(rows) :]:
             bar.hide()
+
+
+class QueueControls(QWidget):
+    def __init__(self, activity):
+        super().__init__()
+        self.activity = activity
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.pause = QPushButton("Pause")
+        self.stop = QPushButton("Stop")
+        self.clear = QPushButton("Clear")
+        self.pause.clicked.connect(self.toggle_pause)
+        self.stop.clicked.connect(self.stop_queue)
+        self.clear.clicked.connect(self.clear_queue)
+        self.clear.setToolTip("Remove waiting items and let active items finish")
+        self.stop.setToolTip("Cancel active items and remove waiting items")
+        for button in (self.pause, self.stop, self.clear):
+            row.addWidget(button)
+        self.hide()
+
+    def unbind(self):
+        self.hide()
+        self.key = self.task = None
+
+    def bind(self, key, task):
+        self.key = key
+        self.task = task
+        self.pause.setText("Resume" if task.paused else "Pause")
+        self.pause.setVisible(not task.ending)
+        self.clear.setVisible(not task.ending)
+        self.setVisible(task.ending != "Stopping")
+
+    def toggle_pause(self):
+        self.task.paused = not self.task.paused
+        self.key.set_paused(self.task.paused)
+        self.activity.display()
+
+    def stop_queue(self):
+        self.task.ending = "Stopping"
+        self.activity.display()
+        self.key.cancel_sequence()
+
+    def clear_queue(self):
+        self.task.ending = "Clearing"
+        self.activity.display()
+        self.key.clear_sequence()

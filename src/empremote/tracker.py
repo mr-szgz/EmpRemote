@@ -10,7 +10,7 @@ import libtorrent as lt
 from bs4 import BeautifulSoup
 
 from .auth import session
-from .jobs import stop_requested
+from .jobs import queue_cleared, stop_requested
 from .models import Listing, Torrent
 
 NOTIFICATIONS = "/torrents.php?action=notify"
@@ -159,6 +159,20 @@ def scan_notifications(site, cache, publish, *, report):
             if "Next >" not in page.pages:
                 break
             publish(page)
+            if queue_cleared():
+                if stop_requested():
+                    return
+                # Preserve cached notifications from pages we did not scan.
+                previous = cached_notifications(site, cache)
+                if previous.account == page.account:
+                    for name, rows in previous.rows:
+                        group = groups.setdefault(name, {})
+                        for row in rows:
+                            group.setdefault(row.download, row)
+                            clear_links.setdefault(
+                                row.download, previous.clear_links[row.download]
+                            )
+                break
             url = urljoin(page.url, page.pages["Next >"])
 
     listing = Listing(
@@ -179,7 +193,7 @@ def clear_notifications(listing, links, cache, completed, *, report):
     url = listing.url
     with session() as client:
         for index, link in enumerate(links, 1):
-            if stop_requested():
+            if queue_cleared() or stop_requested():
                 return
             response = client.get(
                 urljoin(url, link),
@@ -372,6 +386,11 @@ def scan_pages(
         )
         url = urljoin(listing.url, listing.pages["Next >"])
         sleep(1)
+        if queue_cleared():
+            if stop_requested():
+                return
+            prune = False
+            break
         if stop_requested():
             return
         result = read_page(client, url, "Bookmarks", progress)
@@ -404,6 +423,8 @@ def change_bookmarks(site, items, action, cache, *, report):
         known = cache.bookmark_ids(account)
         known.update(row.number for row in bookmarks(page))
         for index, item in enumerate(items):
+            if queue_cleared():
+                return cached_bookmarks(site, cache)
             if stop_requested():
                 return
             saved = item.number in known
@@ -492,6 +513,8 @@ def download_torrents(listing, items, folder, *, report, cache, open_after=False
     cache.store_sources(site, items)
     saved = 0
     for index, item in enumerate(items):
+        if queue_cleared():
+            break
         if stop_requested():
             return
         entry = cache.torrent_source(site, item.number)

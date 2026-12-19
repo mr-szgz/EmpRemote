@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-19
+
+### Changed
+
+- Replaced the global Stop button in Activity with Pause, Stop, and Clear beside each queue’s progress bar. Pause keeps waiting items for Resume. Stop cancels the queue. Clear removes waiting items and lets active items finish.
+- Gave every active queue its own row in Activity, including when more than two queues run at once.
+
 ## [0.20.0] - 2026-12-19
 
 ### Added

@@ -921,6 +921,9 @@ class Window(QMainWindow):
         if not self.preferences.can_close():
             event.ignore()
             return
+        for job, task in tuple(self.activity.active.items()):
+            if task.paused and not task.ending:
+                job.cancel_sequence()
         self.torrents.model.clear()
         self.tray.hide()
         if NO_PROFILE:

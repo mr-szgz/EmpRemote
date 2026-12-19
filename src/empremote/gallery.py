@@ -11,7 +11,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 
-from .jobs import stop_requested
+from .jobs import queue_cleared, stop_requested
 
 _scan_lock = Lock()
 IMAGE_TYPES = {"jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "avif"}
@@ -29,6 +29,9 @@ def scan_links(links, *, report):
         ),
     ):
         while pending:
+            if queue_cleared():
+                skipped += len(pending)
+                break
             if stop_requested():
                 return
             link = pending.popleft()

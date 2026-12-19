@@ -4,18 +4,28 @@ from threading import Event
 
 from PySide6.QtCore import QTimer, Signal
 
-_stop = ContextVar("stop", default=None)
+_job = ContextVar("job", default=None)
 
 
 def stop_requested():
-    event = _stop.get()
-    return event is not None and event.is_set()
+    job = _job.get()
+    return job is not None and job.cancelled
+
+
+def queue_cleared():
+    """Wait between items in operations that run a loop in one future."""
+    job = _job.get()
+    if job is None:
+        return False
+    job.ready.wait()
+    return job.cleared
 
 
 class Job(QTimer):
     log_only = False
     progress = Signal(int, int)
     finished = Signal()
+    clearing = Signal()
 
     def __init__(self, controls, activity, *, background=False, pool=None):
         super().__init__(controls)
@@ -38,19 +48,37 @@ class Job(QTimer):
         self.receive = receive
         self.advance = advance
         self.stop_event = Event()
+        self.cleared = False
+        self.ready = Event()
+        self.ready.set()
         self.submit(operation)
 
     @property
     def cancelled(self):
         return self.stop_event.is_set()
 
+    def set_paused(self, paused):
+        if paused:
+            self.ready.clear()
+            if self.future is not None and self.future.cancel():
+                self.future = None
+        else:
+            self.ready.set()
+
     def cancel_sequence(self):
         self.stop_event.set()
+        self.clear_sequence()
+
+    def clear_sequence(self):
+        self.cleared = True
+        self.clearing.emit()
+        self.ready.set()
         if self.future is None or self.future.cancel():
             self.finish()
 
     def finish(self, error=None):
         self.stop()
+        self.pending = None
         self.error = error
         if not self.background:
             self.controls.setEnabled(True)
@@ -60,13 +88,17 @@ class Job(QTimer):
     def submit(self, operation):
         pool = self.activity.pool if self.pool is None else self.pool
         context = Context()
-        context.run(_stop.set, self.stop_event)
+        self.pending = operation
+        context.run(_job.set, self)
         self.future = pool.submit(context.run, operation, report=self.report)
         super().start(60)
 
     def poll(self):
         if self.future is None:
-            self.submit(self.pending)
+            if self.ready.is_set():
+                self.submit(self.pending)
+            else:
+                super().start(60)
             return
         finished = self.future.done()
         while not self.events.empty():
@@ -74,6 +106,12 @@ class Job(QTimer):
             self.activity.update_task(self, message, done, total, step=step)
             self.progress.emit(done, total)
         if not finished:
+            return
+        if (
+            self.advance is None
+            and not self.ready.is_set()
+            and self.future.exception() is None
+        ):
             return
         # Advance on the GUI thread, releasing the worker between items.
         future = self.future
@@ -83,7 +121,7 @@ class Job(QTimer):
             and future.exception() is None
         ):
             step = self.advance(future.result())
-            if step is not None:
+            if step is not None and not self.cleared:
                 self.pending, delay = step
                 self.future = None
                 super().start(delay)

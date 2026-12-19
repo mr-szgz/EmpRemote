@@ -1720,7 +1720,7 @@ def test_stop_restored_covers(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: request.called)
     assert page.cover_queue
     assert not page.index_job.isActive() and not page.index_numbers
-    window.activity.stop_button.click()
+    window.activity.controls[0].stop.click()
     release.set()
     qtbot.waitUntil(lambda: not window.activity.active)
     assert not page.cover_queue
@@ -1858,7 +1858,7 @@ def test_interrupt_background_images(window, qtbot, monkeypatch, action):
     prefs.save()
     qtbot.waitUntil(lambda: bool(started))
     if action == "stop":
-        window.activity.stop_button.click()
+        window.activity.controls[0].stop.click()
     elif action == "disable":
         prefs.background_images.click()
         prefs.save()

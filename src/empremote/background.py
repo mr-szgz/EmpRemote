@@ -18,7 +18,8 @@ class BackgroundImages(QObject):
         self.timer = QTimer(self, singleShot=True, interval=150)
         self.timer.timeout.connect(self.scan_when_idle)
         window.cache.sources_changed.connect(self.refresh)
-        window.activity.stop_requested.connect(self.stop)
+        self.batch.clearing.connect(self.timer.stop)
+        self.scan.clearing.connect(self.timer.stop)
         window.host.currentTextChanged.connect(self.change_site)
 
     def configure(self, enabled):
@@ -75,6 +76,8 @@ class BackgroundImages(QObject):
         )
 
     def start_batch(self, items):
+        if self.scan.cleared:
+            return
         if self.timer.isActive() or self.priority_active():
             self.refresh()
             return

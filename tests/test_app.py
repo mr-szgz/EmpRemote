@@ -449,13 +449,14 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     dock.write("Latest entry")
     assert bar.value() == bar.maximum()
     assert dock.copy_button.geometry().right() == dock.log.geometry().right()
-    assert dock.stop_button.geometry().left() == dock.log.geometry().left()
-    assert dock.stop_button.y() == dock.copy_button.y()
+    assert dock.controls[0].isHidden()
     assert dock.copy_button.geometry().bottom() < dock.log.geometry().top()
     dock.begin(1, "Index bookmark details")
     dock.update_task(1, "Torrent 42 - Reading tags", 5, 20, step=(3, 4))
     overall, current = dock.bars
     qtbot.waitUntil(lambda: current.geometry().bottom() < dock.log.geometry().top())
+    assert dock.controls[0].geometry().right() < overall.geometry().left()
+    assert dock.controls[0].isVisible() and dock.controls[1].isHidden()
     assert overall.geometry().bottom() < current.geometry().top()
     assert (overall.value(), overall.maximum()) == (5, 20)
     assert (current.value(), current.maximum()) == (3, 4)
@@ -471,7 +472,7 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     clipboard.setText.assert_called_once_with(dock.log.toPlainText())
 
 
-def test_stop_all_activity(qtbot, monkeypatch, tmp_path):
+def test_independent_activity_controls(qtbot, monkeypatch, tmp_path):
     from threading import Event
 
     from empremote.jobs import Job, stop_requested
@@ -506,12 +507,28 @@ def test_stop_all_activity(qtbot, monkeypatch, tmp_path):
     ):
         batch.start("Batch", pool, 1, [(1,), (2,)], Mock(), lambda result: 60000)
     qtbot.waitUntil(lambda: page.index_job.done == page.view.loader.done == 1)
-    dock.stop_button.click()
+    running, waiting_row, index, images = dock.controls
+    assert [row.key for row in dock.controls] == [
+        window.job,
+        waiting,
+        page.index_job,
+        page.view.loader,
+    ]
+    images.pause.click()
+    assert images.pause.text() == "Resume"
+    index.stop.click()
+    assert page.index_job.cancelled and not page.view.loader.cancelled
+    assert dock.controls[2].pause.text() == "Resume"
+    dock.controls[2].clear.click()
+    assert not page.view.loader.isActive() and not page.view.loader.cancelled
+    waiting_row.stop.click()
+    assert window.job.isActive() and not window.job.cancelled
+    running.stop.click()
+    assert running.isHidden()
     release.set()
     qtbot.waitUntil(lambda: not dock.active)
     assert window.job.future.result() is True
     assert not page.index_timer.isActive() and not page.index_numbers
-    assert page.index_job.cancelled and page.view.loader.cancelled
     assert waiting.future.cancelled()
     queued.assert_not_called()
     received.assert_not_called()
@@ -519,6 +536,86 @@ def test_stop_all_activity(qtbot, monkeypatch, tmp_path):
     window.job.start("New job", lambda report: stop_requested(), received)
     qtbot.waitUntil(lambda: not dock.active)
     received.assert_called_once_with(False)
+
+
+@pytest.mark.parametrize("action", ["resume", "clear", "stop"])
+def test_batch_controls_during_request(qtbot, action):
+    from threading import Event
+
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote.activity import Activity
+    from empremote.grid import TorrentBatch
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dock = Activity(window)
+    batch = TorrentBatch(window, dock)
+    started, release = Event(), Event()
+    calls, results = [], []
+
+    def work(number, done, total, *, report):
+        calls.append(number)
+        started.set()
+        release.wait(3)
+        return number
+
+    def receive(number):
+        results.append(number)
+        return 0
+
+    batch.start("Images", dock.image_pool, 1, [(1,), (2,), (3,)], work, receive)
+    qtbot.waitUntil(started.is_set)
+    row = dock.controls[0]
+    if action == "resume":
+        row.pause.click()
+        release.set()
+        qtbot.waitUntil(lambda: batch.done == 1)
+        worker = next(iter(batch.workers))
+        worker.poll()
+        assert worker.future is None and calls == [1]
+        assert row.pause.text() == "Resume"
+        row.pause.click()
+        assert row.pause.text() == "Pause"
+    else:
+        if action == "clear":
+            row.clear.click()
+        else:
+            row.stop.click()
+        release.set()
+    qtbot.waitUntil(lambda: not dock.active)
+    assert calls == ([1, 2, 3] if action == "resume" else [1])
+    assert results == {"resume": [1, 2, 3], "clear": [1], "stop": []}[action]
+    assert batch.cancelled == (action == "stop")
+    assert row.isHidden()
+
+
+def test_pause_queued_job_releases_pool_for_other_work(qtbot):
+    from threading import Event
+
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote.activity import Activity
+    from empremote.jobs import Job
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dock = Activity(window, threads=1)
+    release = Event()
+    blocker = dock.pool.submit(release.wait, 3)
+    first = Job(window, dock, background=True)
+    second = Job(window, dock, background=True)
+    results = []
+    first.start("First", lambda report: 1, results.append)
+    second.start("Second", lambda report: 2, results.append)
+    dock.controls[0].pause.click()
+    release.set()
+    qtbot.waitUntil(lambda: blocker.done() and not second.isActive())
+    assert results == [2]
+    assert first.isActive() and dock.controls[0].pause.text() == "Resume"
+    dock.controls[0].pause.click()
+    qtbot.waitUntil(lambda: not dock.active)
+    assert results == [2, 1]
 
 
 def test_overlapping_activity(qtbot):
@@ -537,7 +634,8 @@ def test_overlapping_activity(qtbot):
     assert "Visible covers" in dock.bars[1].format()
     dock.begin(3, "Fetch Images", True)
     dock.update_task(1, "Reading bookmarks", 1, 4, step=(2, 5))
-    assert len(dock.bars) == 2
+    assert len(dock.bars) == 3
+    assert "Fetch Images" in dock.bars[2].format()
     assert "Visible covers" in dock.bars[1].format()
     dock.finish(1)
     assert "Fetch Images" in dock.bars[1].format()

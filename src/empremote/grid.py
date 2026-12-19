@@ -154,7 +154,6 @@ class Grid(QListWidget):
         self.loader = TorrentBatch(self, window.activity)
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self.show_cached)
-        window.activity.stop_requested.connect(self.timer.stop)
         self.unchecked = {}
         self.pending = {}
         self.numbers = {}
@@ -301,6 +300,7 @@ def fetch_cover(cache, site, number, url, done, total, *, report):
 
 
 class TorrentBatch(QObject):
+    clearing = Signal()
     finished = Signal()
 
     def __init__(self, parent, activity):
@@ -311,10 +311,22 @@ class TorrentBatch(QObject):
     def isActive(self):
         return bool(self.workers)
 
+    def set_paused(self, paused):
+        for worker in self.workers:
+            worker.set_paused(paused)
+
     def cancel_sequence(self):
         self.cancelled = True
+        self.clear_sequence()
+
+    def clear_sequence(self):
+        self.clearing.emit()
         for worker in tuple(self.workers):
-            worker.cancel_sequence()
+            worker.items.clear()
+            if self.cancelled:
+                worker.cancel_sequence()
+            else:
+                worker.clear_sequence()
 
     def start(self, title, pool, threads, items, operation, receive, *, shared=False):
         self.done = 0
@@ -617,7 +629,8 @@ class TorrentGrid(Browser):
         self.index_job = TorrentBatch(self, window.activity)
         self.index_timer = QTimer(self, singleShot=True, interval=250)
         self.index_timer.timeout.connect(self.start_index)
-        window.activity.stop_requested.connect(self.stop_pending)
+        self.view.loader.clearing.connect(self.clear_pending_images)
+        self.index_job.clearing.connect(self.clear_pending_index)
         self.index_job.finished.connect(self.index_finished)
         self.index_numbers = []
         self.index_position = 0
@@ -627,9 +640,11 @@ class TorrentGrid(Browser):
         self.cached_details = None
         self.clear_grid()
 
-    def stop_pending(self):
+    def clear_pending_images(self):
         self.cover_queue.clear()
         self.awaiting_cache.clear()
+
+    def clear_pending_index(self):
         self.index_timer.stop()
         self.index_numbers.clear()
 
@@ -637,7 +652,8 @@ class TorrentGrid(Browser):
         self.deferred.clear()
         self.remaining.clear()
         self.cached_order.clear()
-        self.stop_pending()
+        self.clear_pending_images()
+        self.clear_pending_index()
         self.index_position = 0
         if self.index_job.isActive():
             self.index_job.cancel_sequence()
