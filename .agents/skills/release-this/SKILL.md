@@ -9,6 +9,8 @@ Run from the repository root in Windows PowerShell 7. Keep Qt tests offscreen. B
 
 ## Prepare the release
 
+Before any GitHub access, follow the GitHub identity instructions in `AGENTS.md` in every checkout. Run `gh auth switch --hostname github.com --user mr-szgz` and confirm `gh api user --jq .login` returns `mr-szgz`. Verify both Git identities before the release commit and annotated tag. A local clone does not inherit repository-local Git configuration.
+
 1. Review `git status -sb`, the staged and unstaged diffs, `git remote -v`, `git ls-remote --tags origin`, `gh repo view`, and `gh release list`. The updater looks for stable numeric tags on `mr-szgz/EmpRemote`. Check commits since the last release and include only intended public changes.
 2. Use Keep a Changelog conventions. Add missing user-facing changes under Unreleased, move them into a dated `## [X.Y.Z] - YYYY-MM-DD` section directly below it and leave Unreleased empty. Use the requested version or choose the next SemVer from the changes. Preserve previous sections. Never reuse a published version.
 3. Read the first dated version and sync project metadata. Run each command separately and stop on any failure.
@@ -42,8 +44,8 @@ Confirm the EXE version is `X.Y.Z.0` and review the notes. For an authorized pub
 
 ```powershell
 git tag -a "v$v" -m "EmpRemote $v"
-git push -u origin main
-git push origin "refs/tags/v$v"
+git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin main
+git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "refs/tags/v$v"
 gh release create "v$v" $exe "$exe.sha256" $pyz "$pyz.sha256" --verify-tag --latest --title "EmpRemote $v" --notes-file build/release-notes.md
 ```
 
