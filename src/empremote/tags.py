@@ -76,17 +76,18 @@ class Tags(QWidget):
         self.invert.clicked.connect(self.swap)
         self.update_actions()
 
-    def reset(self):
+    def active_names(self):
+        active = self.included | self.excluded
+        if self.exclusive is not None:
+            active.add(self.exclusive)
+        return active
+
+    def reset_index(self):
         self.list.clear()
         self.items.clear()
         self.index.clear()
         self.indexed.clear()
-        self.included.clear()
-        self.excluded.clear()
-        self.exclusive = None
-        self.search.clear()
-        self.summary.setText("0")
-        self.update_actions()
+        self.update_items(self.active_names())
 
     def add_many(self, rows):
         changed = set()
@@ -96,6 +97,9 @@ class Tags(QWidget):
                 if name:
                     self.index[name].add(number)
                     changed.add(name)
+        self.update_items(changed)
+
+    def update_items(self, changed):
         self.list.setSortingEnabled(False)
         for name in changed:
             if name not in self.items:
@@ -106,10 +110,7 @@ class Tags(QWidget):
                 item.setHidden(self.search.text().casefold() not in name.casefold())
             self.paint_tag(name)
         self.list.setSortingEnabled(True)
-        if self.search.text():
-            self.update_count()
-        else:
-            self.summary.setText(str(len(self.items)))
+        self.update_count()
 
     def find(self, text):
         for name, item in self.items.items():
@@ -117,9 +118,10 @@ class Tags(QWidget):
         self.update_count()
 
     def update_count(self):
-        self.summary.setText(
-            str(sum(not item.isHidden() for item in self.items.values()))
-        )
+        count = len(self.items)
+        if self.search.text():
+            count = sum(not item.isHidden() for item in self.items.values())
+        self.summary.setText(str(count))
 
     def paint_tag(self, name):
         item = self.items[name]
@@ -165,17 +167,21 @@ class Tags(QWidget):
         self.apply(self.included | self.excluded)
 
     def clear_filters(self):
-        changed = self.included | self.excluded
-        if self.exclusive is not None:
-            changed.add(self.exclusive)
-            self.exclusive = None
+        changed = self.active_names()
+        self.exclusive = None
         self.included.clear()
         self.excluded.clear()
         self.apply(changed)
 
     def apply(self, names):
+        active = self.active_names()
         for name in names:
-            self.paint_tag(name)
+            if not self.index[name] and name not in active:
+                self.list.takeItem(self.list.row(self.items.pop(name)))
+                del self.index[name]
+            else:
+                self.paint_tag(name)
+        self.update_count()
         self.update_actions()
         self.changed.emit()
 

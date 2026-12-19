@@ -1257,6 +1257,9 @@ def test_grid_size_filter(window, qtbot):
     assert visible() == {16}
     page.render(listing)
     assert sizes_button.text() == "1 to <5 GB"
+    assert page.title_filter.text() == "16"
+    assert not visible()
+    page.title_filter.clear()
     assert visible() == {4, 5}
 
 
@@ -1451,8 +1454,176 @@ def test_grid_title_filter(window):
     assert page.view.numbers[17].isHidden()
     page.title_filter.setText("demo")
     page.render(listing)
-    assert not page.title_filter.text()
+    assert page.title_filter.text() == "demo"
+    assert page.tags.included == {"blue"}
+    assert all(item.isHidden() for item in page.view.numbers.values())
+    page.title_filter.clear()
     assert not page.view.numbers[18].isHidden()
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_refresh_filtered_rank_order(window, qtbot, mode):
+    pages = list(window.pages)
+    for kind in (app.Collage, app.NotificationGroup, app.RankingGroup):
+        group = kind(window)
+        qtbot.addWidget(group)
+        pages.append(group)
+    for number in (30, 31, 32, 40):
+        cache_tags(window, number, ["red", "blue"] if number == 32 else ["red"])
+
+    for page in pages:
+
+        def refresh(numbers, page=page):
+            listing = grid_listing(window, numbers)
+            for row in listing.rows:
+                row.seeds = str(row.number - 29)
+                row.grabbed = page.kind != "Bookmarks"
+            if isinstance(page, (app.Collages, app.Top10)):
+                listing.rows = [("Group", listing.rows)]
+            page.render(listing)
+            for n in numbers:
+                page.display_image((n, b"P6\n1 1\n255\nabc"))
+
+        def visible(page=page):
+            return [
+                page.item_id(item)
+                for i in range(page.view.count())
+                if not (item := page.view.item(i)).isHidden()
+            ]
+
+        page.layout_mode.setCurrentText(mode)
+        if page.kind == "Top 10":
+            page.limit.setValue(10)
+        refresh([30, 31, 32, 40])
+        if isinstance(page, app.Collages):
+            page.collection.setCurrentText("Group")
+        page.title_filter.setText("3")
+        page.tags.search.setText("red")
+        page.tags.toggle("red")
+        page.tags.toggle("blue", True)
+        page.size_filter.checks[1000, 5000].click()
+        page.orientation_filter.setCurrentText("Landscape")
+        if page.kind == "Bookmarks":
+            page.hide_grabbed.setChecked(True)
+        else:
+            page.status_filter.setCurrentText("Grabbed")
+        page.sort_order.setCurrentText("Most seeders first")
+        refresh([40])
+        assert not visible()
+        assert page.tags.items["blue"].text() == "blue (0)  (excluded)"
+        for numbers in ([30, 31, 32, 40], [32, 31, 40, 30]):
+            refresh(numbers)
+            assert page.sort_order.currentText() == "Most seeders first"
+            assert page.title_filter.text() == "3"
+            assert page.tags.search.text() == "red"
+            assert page.tags.included == {"red"} and page.tags.excluded == {"blue"}
+            assert page.orientation_filter.currentText() == "Landscape"
+            assert page.size_filter.selected == [(1000, 5000)]
+            if page.kind == "Bookmarks":
+                assert page.hide_grabbed.isChecked() and page.hide_snatched.isChecked()
+            else:
+                assert page.status_filter.currentText() == "Grabbed"
+            if isinstance(page, app.Collages):
+                assert page.collection.currentText() == "Group"
+            assert visible() == [31, 30]
+        page.tags.toggle("blue")
+        refresh([31, 32])
+        assert page.tags.exclusive == "blue"
+        assert visible() == [32]
+        page.tags.clear.click()
+        page.title_filter.clear()
+        refresh([30, 40])
+        assert visible() == [40, 30]
+        assert not page.tags.clear.isEnabled()
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_new_filter_tracks_membership_and_status(window, deferred):
+    page = window.by_kind("Search")
+    menu = page.status_filter
+    assert [menu.itemText(i) for i in range(menu.count())] == [
+        "All Torrents",
+        "New",
+        "Snatched",
+        "Grabbed",
+        "Bookmarked",
+    ]
+    menu.setCurrentText("New")
+    page.sort_order.setCurrentText("Title Z–A")
+    rows = grid_listing(window, [30, 31, 32, 33, 34, 40]).rows
+    rows[1].grabbed = True
+    rows[2].snatched = rows[3].snatched = True
+    bookmarks = window.by_kind("Bookmarks")
+    bookmarks.apply_bookmark_change(grid_listing(window, [33, 34]))
+    if deferred:
+        page.cached_details = {}
+        page.defer_rows(rows)
+    else:
+        page.add_rows(rows, index_missing=False)
+    page.title_filter.setText("3")
+
+    def visible():
+        return [
+            page.item_id(item)
+            for i in range(page.view.count())
+            if not (item := page.view.item(i)).isHidden()
+        ]
+
+    assert visible() == [31, 30]
+    bookmarks.apply_bookmark_change(grid_listing(window, [30, 33, 34]))
+    assert visible() == [31]
+    bookmarks.apply_bookmark_change(grid_listing(window, [34]))
+    assert visible() == [31, 30]
+    page.update_statuses(window.site(), {31: (True, True), 32: (False, False)})
+    assert visible() == [32, 30]
+    assert page.title_filter.text() == "3"
+    assert page.sort_order.currentText() == "Title Z–A"
+
+
+def test_refresh_late_tags_and_sort_values(window):
+    page = window.by_kind("Search")
+    cache_tags(window, 30, ["red"])
+    page.render(grid_listing(window, [30]))
+    page.tags.toggle("red")
+    page.status_filter.setCurrentText("New")
+    page.sort_order.setCurrentText("Newest uploads first")
+    page.render(grid_listing(window, [31, 32]))
+    assert page.tags.items["red"].text() == "red (0)  (included)"
+    assert all(item.isHidden() for item in page.view.numbers.values())
+    for n, day in [(31, 1), (32, 2)]:
+        data = details.Details(
+            n,
+            str(n),
+            "",
+            {"Tags": ["red"], "Uploaded": f"Jan {day:02} 2026, 01:00"},
+            [],
+            "",
+            [],
+        )
+        page.advance_index((data, False))
+        assert not page.view.numbers[n].isHidden()
+        assert page.item_id(page.view.item(0)) == n
+    assert page.status_filter.currentText() == "New"
+    assert page.sort_order.currentText() == "Newest uploads first"
+    page.render(grid_listing(window, []))
+    page.tags.clear.click()
+    assert not page.tags.items
+    page.render(grid_listing(window, [33]))
+    assert not page.view.numbers[33].isHidden()
+
+
+def test_bookmark_refresh_resorts_status_changes(window):
+    page = window.by_kind("Bookmarks")
+    page.sort_order.setCurrentText("Grabbed first")
+    page.title_filter.setText("3")
+    for grabbed in (31, 30, 31):
+        listing = grid_listing(window, [30, 31])
+        for row in listing.rows:
+            row.download = None
+            row.grabbed = row.number == grabbed
+        page.scanned(listing, index_missing=False)
+        assert page.item_id(page.view.item(0)) == grabbed
+        assert page.sort_order.currentText() == "Grabbed first"
 
 
 def test_shared_grid_tags(window, qtbot):

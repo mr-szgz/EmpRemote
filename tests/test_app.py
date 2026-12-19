@@ -885,6 +885,59 @@ def test_minimize_without_system_tray(tray_window, monkeypatch):
     assert tray_window.isMinimized() and not tray_window.isHidden()
 
 
+def test_status_ids_across_upgrade_and_restarts(qtbot, monkeypatch, tmp_path):
+    path = str(tmp_path / "upgrade.ini")
+    settings = QSettings(path, QSettings.IniFormat)
+    old = {
+        "Search": ("All Torrents", [1, 2, 3, 4]),
+        "Bookmarks": ("Snatched", [1]),
+        "Collages": ("Grabbed", [1, 2]),
+        "Top 10": ("Bookmarked", [3]),
+    }
+    for index, kind in enumerate(old):
+        settings.setValue(f"grids/{kind}/status", index)
+    settings.sync()
+    monkeypatch.setattr(
+        app, "QSettings", lambda *args: QSettings(path, QSettings.IniFormat)
+    )
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+
+    for launch in range(3):
+        window = app.Window()
+        qtbot.addWidget(window)
+        window.show()
+        qtbot.waitUntil(lambda window=window: not window.activity.active)
+        window.bookmark_ids = {3}
+        assert window.notifications.status_filter.currentText() == "All Torrents"
+        for kind, (label, expected) in old.items():
+            page = window.by_kind(kind)
+            assert page.status_filter.currentText() == label
+            rows = [
+                tracker.Torrent(
+                    str(n),
+                    "1 GB",
+                    "2",
+                    "1",
+                    None,
+                    None,
+                    n,
+                    snatched=n == 1,
+                    grabbed=n <= 2,
+                )
+                for n in range(1, 5)
+            ]
+            page.add_rows(rows, index_missing=False)
+            assert [
+                n for n, item in page.view.numbers.items() if not item.isHidden()
+            ] == expected
+        if launch == 0:
+            window.by_kind("Search").status_filter.setCurrentText("New")
+            old["Search"] = ("New", [2, 4])
+        window.close()
+
+
 def test_grid_filters_across_restarts(qtbot, monkeypatch, tmp_path):
     monkeypatch.setattr(
         status, "fetch_status", lambda report: ("Online", "Now", [], [])

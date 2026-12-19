@@ -142,6 +142,11 @@ class Collages(Collage):
         self.collection.setEnabled(False)
         self.open_button.setEnabled(False)
 
+    def render(self, listing, *, cached_details=None):
+        group = self.collection.currentText()
+        super().render(listing, cached_details=cached_details)
+        self.collection.setCurrentText(group)
+
     def show_rows(self, listing):
         if self.paginated:
             self.update_navigation(listing)
@@ -498,9 +503,7 @@ class Notifications(CachedGrid, NotificationActions, Collages):
             )
 
     def render(self, listing, *, cached_details=None):
-        group = self.collection.currentText()
         super().render(listing, cached_details=cached_details)
-        self.collection.setCurrentText(group)
         groups = dict(listing.rows)
         for tab in self.window.tab_widgets():
             if isinstance(tab, NotificationGroup):
@@ -647,10 +650,10 @@ class Bookmarks(CachedGrid, TorrentGrid):
                     )
                 self.update_count()
             return
-        self.window.cache.store_sources(self.window.site(), [row for _, row in changes])
         for _, row in changes:
             self.view.numbers[row.number].setData(Qt.UserRole, row)
             self.filter_item(row.number)
+        self.window.cache.store_sources(self.window.site(), [row for _, row in changes])
         self.listing = listing
         if added > streamed:
             self.add_rows(
@@ -659,6 +662,8 @@ class Bookmarks(CachedGrid, TorrentGrid):
                 offset=streamed,
                 index_missing=index_missing,
             )
+        elif changes and self.sort_order.currentData()[0] in ("snatched", "grabbed"):
+            self.sort_rows()
         self.update_count()
 
     def matches(self, torrent):
@@ -995,6 +1000,9 @@ class Window(QMainWindow):
         self.tabs.blockSignals(False)
         for page in self.pages:
             page.reset()
+            page.title_filter.clear()
+            page.tags.clear_filters()
+            page.tags.search.clear()
 
     def change_site(self):
         self.bookmark_ids = self.cache.site_bookmark_ids(urlsplit(self.site()).hostname)

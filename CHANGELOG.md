@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-19
+
+### Added
+
+- Added New to every torrent grid’s status filter. It shows torrents you haven’t snatched or bookmarked, including grabbed-only torrents. Existing saved status selections retain their meaning.
+
+### Fixed
+
+- Kept active filters and sort order when refreshing a grid. Selected tags stay visible at zero matches and update as details load.
+- Reordered bookmarks when a refresh changes their Snatched or Grabbed status.
+
 ## [0.27.0] - 2026-12-19
 
 ### Added

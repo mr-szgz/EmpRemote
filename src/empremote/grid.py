@@ -627,9 +627,15 @@ class TorrentGrid(Browser):
         self.size_filter.changed.connect(self.filter_rows)
         self.status_filter = QComboBox()
         self.status_filter.setAccessibleName("Filter by torrent status")
-        self.status_filter.addItems(
-            ["All Torrents", "Snatched", "Grabbed", "Bookmarked"]
-        )
+        # The original four IDs are the values already stored in grid settings.
+        for label, status_id in (
+            ("All Torrents", 0),
+            ("New", 4),
+            ("Snatched", 1),
+            ("Grabbed", 2),
+            ("Bookmarked", 3),
+        ):
+            self.status_filter.addItem(label, status_id)
         self.status_filter.currentIndexChanged.connect(self.filter_rows)
         self.orientation_filter = QComboBox()
         self.orientation_filter.setAccessibleName("Filter by cover orientation")
@@ -710,7 +716,6 @@ class TorrentGrid(Browser):
             "layout": self.layout_mode,
             "sort": self.sort_order,
             "orientation": self.orientation_filter,
-            "status": self.status_filter,
         }
 
     def restore_settings(self, settings):
@@ -718,6 +723,9 @@ class TorrentGrid(Browser):
         for name, control in self.grid_controls().items():
             if settings.contains(prefix + name):
                 control.setCurrentIndex(settings.value(prefix + name, type=int))
+        if settings.contains(prefix + "status"):
+            status_id = settings.value(prefix + "status", type=int)
+            self.status_filter.setCurrentIndex(self.status_filter.findData(status_id))
         if settings.contains(prefix + "sizes"):
             lower_bounds = settings.value(prefix + "sizes", type=list)
             self.size_filter.set_ranges(
@@ -732,6 +740,7 @@ class TorrentGrid(Browser):
         prefix = f"grids/{self.kind}/"
         for name, control in self.grid_controls().items():
             settings.setValue(prefix + name, control.currentIndex())
+        settings.setValue(prefix + "status", self.status_filter.currentData())
         settings.setValue(
             prefix + "sizes", [str(lo) for lo, _ in self.size_filter.selected]
         )
@@ -754,21 +763,7 @@ class TorrentGrid(Browser):
         # Capture the user's current view at completion, not the batch's targets.
         selected = {row.number for row in self.selected()}
         scroll = self.view.verticalScrollBar().value()
-        title = self.title_filter.text()
-        tags = self.tags
-        included, excluded = tags.included.copy(), tags.excluded.copy()
-        exclusive, query = tags.exclusive, tags.search.text()
         yield
-        self.title_filter.setText(title)
-        tags.search.setText(query)
-        tags.included = included.intersection(tags.items)
-        tags.excluded = excluded.intersection(tags.items)
-        names = tags.included | tags.excluded
-        if exclusive in tags.items:
-            tags.exclusive = exclusive
-            names.add(exclusive)
-        if names:
-            tags.apply(names)
         for number in selected.intersection(self.view.numbers):
             item = self.view.numbers[number]
             if not item.isHidden():
@@ -787,8 +782,7 @@ class TorrentGrid(Browser):
             self.index_job.cancel_sequence()
         self.view.clear_rows()
         self.update_fetch_button()
-        self.title_filter.clear()
-        self.tags.reset()
+        self.tags.reset_index()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -979,7 +973,7 @@ class TorrentGrid(Browser):
             self.sort_rows()
 
     def refresh_bookmarked(self):
-        if self.status_filter.currentText() == "Bookmarked":
+        if self.status_filter.currentText() in ("New", "Bookmarked"):
             self.filter_rows()
 
     def matches(self, torrent):
@@ -987,6 +981,11 @@ class TorrentGrid(Browser):
         return (
             (
                 status == "All Torrents"
+                or (
+                    status == "New"
+                    and not torrent.snatched
+                    and not self.window.is_bookmarked(torrent.number)
+                )
                 or (status == "Snatched" and torrent.snatched)
                 or (status == "Grabbed" and torrent.grabbed)
                 or (
