@@ -388,6 +388,8 @@ class Bookmarks(TorrentGrid):
             window.settings.value("hideGrabbed", False, type=bool)
         )
         self.hide_grabbed.toggled.connect(self.filter_rows)
+        self.status_filter.currentIndexChanged.connect(self.hide_snatched.setDisabled)
+        self.status_filter.currentIndexChanged.connect(self.hide_grabbed.setDisabled)
         row.addWidget(self.hide_grabbed)
         row.addStretch()
         self.count_label = QLabel()
@@ -448,7 +450,10 @@ class Bookmarks(TorrentGrid):
             # Removing a favourite changes row positions without making the
             # remaining bookmarks new downloads.
             existing = set(self.view.numbers)
-            self.reset()
+            # Publish membership only after the replacement rows are in place.
+            status = self.status_filter.currentIndex()
+            super().reset()
+            self.status_filter.setCurrentIndex(status)
             self.listing = listing
             self.add_rows(listing.rows, index_missing=False)
             if index_missing:
@@ -474,6 +479,8 @@ class Bookmarks(TorrentGrid):
         self.update_count()
 
     def matches(self, torrent):
+        if self.status_filter.currentIndex():
+            return super().matches(torrent)
         return (
             not (self.hide_snatched.isChecked() and torrent.snatched)
             and not (self.hide_grabbed.isChecked() and torrent.grabbed)
@@ -530,6 +537,7 @@ class Bookmarks(TorrentGrid):
         self.count_label.setText(
             f"{count:,} bookmark" if count == 1 else f"{count:,} bookmarks"
         )
+        self.window.bookmarks_changed.emit()
 
 
 class StartupProgress(QProgressDialog):
@@ -587,6 +595,11 @@ class StartupProgress(QProgressDialog):
 
 
 class Window(QMainWindow):
+    bookmarks_changed = Signal()
+
+    def is_bookmarked(self, number):
+        return number in self.pages[0].view.numbers
+
     def __init__(self):
         super().__init__()
         self.settings = SessionSettings() if NO_PROFILE else QSettings(APP, APP)

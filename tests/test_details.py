@@ -254,7 +254,8 @@ def test_property_groups(window, monkeypatch):
     assert rows[2].child(1).text(0) == "Tag 2"
     assert rows[2].child(1).text(1) == "green"
     assert rows[3].child(0).toolTip(1) == title
-    assert rows[4].child(0).text(1) == "No extension × 1"
+    assert rows[4].child(0).text(0) == "No extension"
+    assert rows[4].child(0).text(1) == "1"
     assert rows[5].child(0).text(1) == "Demo  (1 KiB)"
     tree.setCurrentItem(rows[3].child(0))
     tree.copy_value()
@@ -304,11 +305,10 @@ def test_file_folders_and_extension_counts(window, monkeypatch):
     )
     extensions = tree.topLevelItem(0)
     assert extensions.text(1) == "3"
-    assert [extensions.child(i).text(1) for i in range(extensions.childCount())] == [
-        "JPG × 2",
-        "MP3 × 1",
-        "TXT × 1",
-    ]
+    assert [
+        (extensions.child(i).text(0), extensions.child(i).text(1))
+        for i in range(extensions.childCount())
+    ] == [("JPG", "2"), ("MP3", "1"), ("TXT", "1")]
     group = tree.topLevelItem(1)
     assert group.text(1) == "4"
     images, audio, notes = [group.child(i) for i in range(3)]
@@ -397,6 +397,18 @@ def test_leave_during_scan(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not window.activity.active)
     assert window.details.properties.topLevelItemCount() == 0
     assert window.cache.previews([SITE + "/image.jpg"]) is None
+
+
+def test_tracker_status_in_details(window, qtbot):
+    _, row = window.cache.torrent_source(window.site(), 17)
+    row.grabbed = True
+    row.snatched = False
+    window.cache.store_sources(window.site(), [row])
+    window.open_torrent(17)
+    qtbot.waitUntil(lambda: window.details.data is not None)
+    tree = window.details.properties
+    assert tree.findItems("Grabbed", Qt.MatchExactly)[0].text(1) == "Yes"
+    assert tree.findItems("Snatched", Qt.MatchExactly)[0].text(1) == "No"
 
 
 def test_open_without_cover(window, qtbot):
@@ -548,6 +560,8 @@ def test_index_reuses_torrent_and_manual_download(tmp_path, monkeypatch):
         "Leechers": "3",
         "Tags": ["parallel", "demo"],
         "Uploaded": "Today",
+        "Grabbed": "Unknown",
+        "Snatched": "Unknown",
     }
     assert data.files == [["Folder/sub/demo.mp4", "1.00 KiB"]]
     assert data.description == "**Text**"
@@ -801,6 +815,75 @@ def test_grid_sort(window, grid_type, qtbot):
     page.add_rows(grid_listing(window, [34]).rows, prepend=True, offset=1)
     assert order("Size · Largest first") == [31, 32, 33, 34, 30]
     assert order("Tracker order") == [33, 34, 30, 31, 32]
+
+
+@pytest.mark.parametrize("page_index", [1, 2, 3])
+def test_grid_status_filter(window, page_index):
+    bookmarks = window.pages[0]
+    page = window.pages[page_index]
+    rows = grid_listing(window, [30, 31, 32]).rows
+    rows[0].snatched = True
+    rows[1].grabbed = True
+    window.cache.store_sources(window.site(), rows)
+    if page_index == 1:
+        rows = grid_listing(window, [30, 31, 32]).rows
+    page.add_rows(rows, index_missing=False)
+
+    def visible():
+        return {n for n, item in page.view.numbers.items() if not item.isHidden()}
+
+    assert page.status_filter.currentText() == "All Torrents"
+    page.view.numbers[31].setSelected(True)
+    page.status_filter.setCurrentText("Snatched")
+    assert visible() == {30}
+    assert not page.selected()
+    page.status_filter.setCurrentText("Grabbed")
+    assert visible() == {31}
+    page.title_filter.setText("32")
+    assert not visible()
+    page.title_filter.clear()
+    page.status_filter.setCurrentText("Bookmarked")
+    assert not visible()
+    bookmarks.scanned(grid_listing(window, [32]), index_missing=False)
+    assert visible() == {32}
+    bookmarks.scanned(grid_listing(window, []), index_missing=False)
+    assert not visible()
+    page.status_filter.setCurrentText("All Torrents")
+    assert visible() == {30, 31, 32}
+
+
+def test_removing_bookmark_preserves_other_filtered_selections(window):
+    bookmarks, _, search, _ = window.pages
+    bookmarks.scanned(grid_listing(window, [30, 31]), index_missing=False)
+    bookmarks.status_filter.setCurrentText("Bookmarked")
+    search.add_rows(grid_listing(window, [30, 31]).rows, index_missing=False)
+    search.status_filter.setCurrentText("Bookmarked")
+    search.view.numbers[30].setSelected(True)
+    search.view.numbers[31].setSelected(True)
+
+    bookmarks.scanned(grid_listing(window, [30]), index_missing=False)
+
+    assert bookmarks.status_filter.currentText() == "Bookmarked"
+    assert search.view.numbers[30].isSelected()
+    assert search.view.numbers[31].isHidden()
+    assert not search.view.numbers[31].isSelected()
+
+
+def test_bookmarks_status_filter(window):
+    page = window.pages[0]
+    listing = grid_listing(window, [30, 31])
+    listing.rows[0].snatched = True
+    page.scanned(listing, index_missing=False)
+    assert page.view.numbers[30].isHidden()
+    page.status_filter.setCurrentText("Snatched")
+    assert not page.hide_snatched.isEnabled()
+    assert not page.view.numbers[30].isHidden()
+    assert page.view.numbers[31].isHidden()
+    page.status_filter.setCurrentText("Bookmarked")
+    assert not page.view.numbers[31].isHidden()
+    page.status_filter.setCurrentText("All Torrents")
+    assert page.hide_snatched.isEnabled()
+    assert page.view.numbers[30].isHidden()
 
 
 def test_grid_selection_with_filter(window):
@@ -1352,6 +1435,44 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
         assert [row.number for row in operation.args[1]] == numbers
         assert operation.args[2] == action
         assert receive == window.pages[0].scanned
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_bookmark_indicator(window, qtbot, mode):
+    from PySide6.QtGui import QIcon, QPixmap
+
+    bookmarks, _, search, _ = window.pages
+    window.tabs.setCurrentWidget(search)
+    search.layout_mode.setCurrentText(mode)
+    view = search.view
+    view.populate(grid_listing(window, [17]).rows)
+    cover = QPixmap(208, 156)
+    cover.fill(Qt.red)
+    item = view.item(0)
+    item.setIcon(QIcon(cover))
+    view.setCurrentItem(item)
+    qtbot.waitUntil(lambda: window.details.data is not None)
+    tree = window.details.properties
+    status = tree.findItems("Bookmarked", Qt.MatchExactly)[0]
+
+    def color():
+        rect = view.visualItemRect(item)
+        return (
+            view.viewport()
+            .grab(rect)
+            .toImage()
+            .pixelColor(rect.width() - 18, 14)
+            .name()
+        )
+
+    assert status.text(1) == "No"
+    assert color() == "#ff0000"
+    bookmarks.scanned(grid_listing(window, [17]), index_missing=False)
+    assert status.text(1) == "Yes"
+    assert color() == "#ffcf40"
+    bookmarks.scanned(grid_listing(window, []), index_missing=False)
+    assert status.text(1) == "No"
+    assert color() == "#ff0000"
 
 
 def test_cover_layouts(window, qtbot):

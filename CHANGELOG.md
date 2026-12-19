@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added Grabbed, Snatched, and Bookmarked to Torrent Details.
+- Added bookmark icons and a status filter beside Sizes in every torrent grid.
 - Added progress dialogs with step names and counters for slow startup and torrent history loads.
 
 ### Changed
 
+- Showed file extensions and counts in separate columns in Torrent Details.
 - Loaded torrent history in pages of 128 rows and kept up to three pages in memory while scrolling.
 - Moved database reads off the main thread during startup and restored bookmarks and notifications in batches.
+
+### Fixed
+
+- Kept the status filter and selections in other grids intact when removing a bookmark.
 
 ## [0.16.1] - 2026-12-18
 

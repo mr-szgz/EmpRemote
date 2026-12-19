@@ -149,6 +149,17 @@ class Cache(QObject):
                 ).fetchall()
             }
 
+    def source_statuses(self, site, numbers):
+        with self.db.cursor() as db:
+            return db.execute(
+                """
+                SELECT id, json_extract(payload, '$.snatched')::BOOLEAN,
+                       json_extract(payload, '$.grabbed')::BOOLEAN
+                FROM torrent_sources WHERE site=? AND id IN (SELECT unnest(?))
+                """,
+                [site, numbers],
+            ).fetchall()
+
     def torrent_source(self, site, number):
         with self.db.cursor() as db:
             row = db.execute(

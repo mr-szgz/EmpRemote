@@ -1,4 +1,5 @@
 from collections import deque
+from dataclasses import replace
 from datetime import datetime
 from functools import cached_property, partial
 from itertools import islice, pairwise
@@ -16,7 +17,15 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygon,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -53,6 +62,13 @@ def button(layout, text, slot):
 class CoverDelegate(QStyledItemDelegate):
     width = 208
     masonry = False
+    bookmark = QPolygon(
+        [QPoint(0, 0), QPoint(16, 0), QPoint(16, 22), QPoint(8, 16), QPoint(0, 22)]
+    )
+
+    def __init__(self, view, window):
+        super().__init__(view)
+        self.is_bookmarked = window.is_bookmarked
 
     def sizeHint(self, option, index):
         icon = index.data(Qt.DecorationRole)
@@ -91,6 +107,17 @@ class CoverDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.drawPixmap(target, pixmap)
             painter.restore()
+        if self.is_bookmarked(index.data(Qt.UserRole).number):
+            bounds = target if icon else rect
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.translate(bounds.right() - 22, bounds.top() + 6)
+            painter.setPen(
+                QPen(QColor("#302515"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            )
+            painter.setBrush(QColor("#ffcf40"))
+            painter.drawPolygon(self.bookmark)
+            painter.restore()
 
 
 class TorrentItem(QListWidgetItem):
@@ -118,7 +145,8 @@ class Grid(QListWidget):
         self.setDragDropMode(QListWidget.NoDragDrop)
         self.setResizeMode(QListWidget.Adjust)
         self.setSelectionMode(QListWidget.ExtendedSelection)
-        self.covers = CoverDelegate(self)
+        self.covers = CoverDelegate(self, window)
+        window.bookmarks_changed.connect(self.viewport().update)
         self.setItemDelegate(self.covers)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.cache = window.cache
@@ -520,6 +548,13 @@ class TorrentGrid(Browser):
         self.title_filter.textChanged.connect(self.filter_titles)
         self.size_filter = SizeFilter()
         self.size_filter.changed.connect(self.filter_rows)
+        self.status_filter = QComboBox()
+        self.status_filter.setAccessibleName("Filter by torrent status")
+        self.status_filter.addItems(
+            ["All Torrents", "Snatched", "Grabbed", "Bookmarked"]
+        )
+        self.status_filter.currentIndexChanged.connect(self.filter_rows)
+        window.bookmarks_changed.connect(self.refresh_bookmarked)
         self.sort_order = QComboBox()
         self.sort_order.setAccessibleName("Sort torrents")
         self.sort_order.setToolTip(
@@ -539,6 +574,7 @@ class TorrentGrid(Browser):
         filters = QHBoxLayout()
         filters.addWidget(self.title_filter, 1)
         filters.addWidget(self.size_filter)
+        filters.addWidget(self.status_filter)
         filters.addWidget(self.sort_order)
         layout.addLayout(filters)
         layout.addWidget(self.view, 1)
@@ -592,6 +628,7 @@ class TorrentGrid(Browser):
         self.update_fetch_button()
         self.title_filter.clear()
         self.size_filter.clear()
+        self.status_filter.setCurrentIndex(0)
         self.tags.reset()
 
     def showEvent(self, event):
@@ -613,6 +650,22 @@ class TorrentGrid(Browser):
             if not added:
                 return
             self.window.cache.store_sources(self.window.site(), rows)
+            unreported = [
+                row.number
+                for row in rows
+                if row.snatched is None and row.grabbed is None
+            ]
+            if unreported:
+                for number, snatched, grabbed in self.window.cache.source_statuses(
+                    self.window.site(), unreported
+                ):
+                    item = self.view.numbers[number]
+                    item.setData(
+                        Qt.UserRole,
+                        replace(
+                            item.data(Qt.UserRole), snatched=snatched, grabbed=grabbed
+                        ),
+                    )
             cached = self.window.cache.grid_details(self.window.site(), added)
             self.apply_details(cached)
             if index_missing:
@@ -635,9 +688,22 @@ class TorrentGrid(Browser):
         self.title_query = text.strip().casefold()
         self.filter_rows()
 
+    def refresh_bookmarked(self):
+        if self.status_filter.currentText() == "Bookmarked":
+            self.filter_rows()
+
     def matches(self, torrent):
+        status = self.status_filter.currentText()
         return (
-            self.tags.matches(torrent.number)
+            (
+                status == "All Torrents"
+                or (status == "Snatched" and torrent.snatched)
+                or (status == "Grabbed" and torrent.grabbed)
+                or (
+                    status == "Bookmarked" and self.window.is_bookmarked(torrent.number)
+                )
+            )
+            and self.tags.matches(torrent.number)
             and self.size_filter.matches(torrent)
             and self.title_query in torrent.title.casefold()
         )

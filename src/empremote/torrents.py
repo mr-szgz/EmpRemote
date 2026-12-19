@@ -374,11 +374,11 @@ class PropertyList(QTreeWidget):
             path.suffix[1:].upper() if path.suffix else "No extension"
             for path, _ in paths
         )
-        self.add_group(
-            "Extensions",
-            "Extension",
-            [f"{ext} × {count}" for ext, count in types.most_common()],
-        )
+        extensions = self.add_value("Extensions", str(len(types)))
+        for ext, count in types.most_common():
+            item = QTreeWidgetItem(extensions, [ext, str(count)])
+            item.setToolTip(1, str(count))
+        self.restore_expansion(extensions)
         group = self.add_value("Files", str(len(paths)))
         folders = {}
         counts = Counter()
@@ -459,6 +459,7 @@ class DetailDock(QDockWidget):
         self.cover = CoverPreview()
         self.content.addWidget(self.cover)
         self.properties = PropertyList(window.cache, window.settings)
+        window.bookmarks_changed.connect(self.update_bookmark)
         self.preview_job = None
         self.previews_started = False
         self.content.addWidget(self.properties)
@@ -511,11 +512,23 @@ class DetailDock(QDockWidget):
             self.window.tabs.setTabToolTip(
                 self.window.tabs.indexOf(current), data.title
             )
+        data.properties["Bookmarked"] = STATUS_LABELS[
+            self.window.is_bookmarked(data.number)
+        ]
         self.properties.populate(data, show_title=not in_tab)
         self.cover.setVisible(bool(data.cover))
         self.content.show()
         self.load_cover()
         self.load_previews()
+
+    def update_bookmark(self):
+        if self.data is None:
+            return
+        value = STATUS_LABELS[self.window.is_bookmarked(self.data.number)]
+        self.data.properties["Bookmarked"] = value
+        item = self.properties.findItems("Bookmarked", Qt.MatchExactly)[0]
+        item.setText(1, value)
+        item.setToolTip(1, value)
 
     def load_previews(self):
         if not self.data or not self.data.links or self.previews_started:

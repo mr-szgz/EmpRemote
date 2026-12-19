@@ -118,6 +118,8 @@ def torrent_details(data, site, number, item):
         "ID": str(number),
         "Size": file_size(layout.size_on_disk()),
         "Tags": [tag.decode() for tag in metadata[b"taglist"]],
+        "Grabbed": STATUS_LABELS[item.grabbed if item is not None else None],
+        "Snatched": STATUS_LABELS[item.snatched if item is not None else None],
     }
     if item is not None:
         properties["Seeders"] = item.seeds
