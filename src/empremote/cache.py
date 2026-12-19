@@ -8,6 +8,7 @@ import duckdb
 from platformdirs import user_cache_path
 
 from . import APP
+from .jobs import stop_requested
 from .models import Torrent
 
 # Bump when the table layout or serialized payloads change incompatibly.
@@ -270,6 +271,8 @@ class Cache:
         stats = {}
         with self.db.cursor() as db:
             for index, (table, (label, expression)) in enumerate(CACHES.items(), 1):
+                if stop_requested():
+                    return
                 count = "count(payload)" if table == "torrent_sources" else "count(*)"
                 stats[table] = db.execute(
                     f"SELECT {count},coalesce(sum({expression}),0) FROM {table}"
@@ -286,6 +289,9 @@ class Cache:
         with self.write_lock, self.db.cursor() as db:
             db.begin()
             for index, name in enumerate(tables, 1):
+                if stop_requested():
+                    db.rollback()
+                    return
                 label = CACHES[name][0]
                 if name == "torrent_sources":
                     db.execute("UPDATE torrent_sources SET payload=NULL")

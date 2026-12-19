@@ -9,6 +9,7 @@ from weakref import WeakValueDictionary
 from bs4 import BeautifulSoup
 
 from .auth import session
+from .jobs import stop_requested
 from .models import Listing, Torrent
 
 BOOKMARKS = "/bookmarks.php?type=torrents"
@@ -110,6 +111,8 @@ def read_page(client, url, kind, report):
     number = int(query["page"][0]) if "page" in query else 1
     report(f"GET {endpoint.hostname}{endpoint.path} page {number}", 1, 5)
     response = client.get(url, timeout=30)
+    if stop_requested():
+        return
     data = response.content
     report(f"HTTP {response.status_code} parsing {len(data):,} bytes", 2, 5)
     page = BeautifulSoup(data, "html.parser")
@@ -128,7 +131,10 @@ def read_page(client, url, kind, report):
 def fetch(url, kind, *, report):
     report("Opening tracker session")
     with session() as client:
-        listing, _ = read_page(client, url, kind, report)
+        result = read_page(client, url, kind, report)
+    if stop_requested():
+        return
+    listing, _ = result
     report(f"Loaded {len(listing.rows):,} rows", 5, 5)
     return listing
 
@@ -151,7 +157,10 @@ def scan_pages(client, site, cache, report, *, publish=None):
     def progress(message, done=0, steps=0):
         report(f"Page {current + 1} - {message}", current, total, step=(done, steps))
 
-    listing, current = read_page(client, url, "Bookmarks", progress)
+    result = read_page(client, url, "Bookmarks", progress)
+    if stop_requested():
+        return
+    listing, current = result
     account = listing.account
     known = cache.bookmark_ids(account)
     while True:
@@ -178,7 +187,12 @@ def scan_pages(client, site, cache, report, *, publish=None):
         )
         url = urljoin(listing.url, listing.pages["Next >"])
         sleep(1)
-        listing, current = read_page(client, url, "Bookmarks", progress)
+        if stop_requested():
+            return
+        result = read_page(client, url, "Bookmarks", progress)
+        if stop_requested():
+            return
+        listing, current = result
 
     report(f"Saving {len(new):,} new bookmarks", current, current, step=(4, 5))
     cache.store_bookmarks(account, list(new.values()))
@@ -192,21 +206,27 @@ def scan_pages(client, site, cache, report, *, publish=None):
 def change_favourites(site, items, action, cache, *, report):
     with session() as client:
         response = client.get(site + BOOKMARKS, timeout=30)
+        if stop_requested():
+            return
         page = BeautifulSoup(response.content, "html.parser")
         account = page_account(page, site)
         auth = page.select_one('input[name="auth"]')["value"]
         known = cache.bookmark_ids(account)
         known.update(row.number for row in bookmarks(page))
         for index, item in enumerate(items):
+            if stop_requested():
+                return
             saved = item.number in known
             if saved != (action == "add"):
                 sleep(1)
+                if stop_requested():
+                    return
                 report(
                     f"GET bookmarks.php {action} torrent {item.number}",
                     index,
                     len(items),
                 )
-                client.get(
+                response = client.get(
                     site + "/bookmarks.php",
                     params={
                         "action": action,
@@ -220,10 +240,14 @@ def change_favourites(site, items, action, cache, *, report):
                     },
                     timeout=30,
                 )
+                if response is None:
+                    return
             if action == "remove":
                 cache.remove_bookmarks(account, [item])
             report(f"Checked favourite {item.number}", index + 1, len(items))
             sleep(1)
+        if stop_requested():
+            return
         return scan_pages(client, site, cache, report)
 
 
@@ -235,6 +259,8 @@ def torrent_bytes(cache, site, number, source, item, report):
     with _downloads_lock:
         lock = _downloads.setdefault(source, Lock())
     with lock:
+        if stop_requested():
+            return
         data = cache.torrent_by_key(source)
         if data is not None:
             report(f"Cached torrent {number}")
@@ -243,6 +269,8 @@ def torrent_bytes(cache, site, number, source, item, report):
         report(f"GET torrents.php download torrent {number}")
         with session() as client:
             response = client.get(url, timeout=30, allow_redirects=False)
+            if stop_requested():
+                return
             response.headers["content-disposition"]
             data = response.content
         cache.store_torrent_by_key(source, data)
@@ -254,8 +282,10 @@ def download_torrents(listing, items, folder, *, report, cache, open_after=False
     site = urljoin(listing.url, "/").rstrip("/")
     cache.store_sources(site, items)
     for index, item in enumerate(items):
+        if stop_requested():
+            return
         source, row = cache.torrent_source(site, item.number)
-        data, _ = torrent_bytes(
+        result = torrent_bytes(
             cache,
             site,
             item.number,
@@ -263,6 +293,9 @@ def download_torrents(listing, items, folder, *, report, cache, open_after=False
             row,
             lambda message, done=index: report(message, done, len(items)),
         )
+        if stop_requested():
+            return
+        data, _ = result
         path = folder / f"{item.number}.torrent"
         copy = 1
         while path.exists():

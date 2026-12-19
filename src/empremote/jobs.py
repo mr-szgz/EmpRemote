@@ -1,6 +1,15 @@
+from contextvars import Context, ContextVar
 from queue import SimpleQueue
+from threading import Event
 
 from PySide6.QtCore import QTimer, Signal
+
+_stop = ContextVar("stop", default=None)
+
+
+def stop_requested():
+    event = _stop.get()
+    return event is not None and event.is_set()
 
 
 class Job(QTimer):
@@ -28,12 +37,16 @@ class Job(QTimer):
         )
         self.receive = receive
         self.advance = advance
-        self.cancelled = False
+        self.stop_event = Event()
         self.submit(operation)
 
+    @property
+    def cancelled(self):
+        return self.stop_event.is_set()
+
     def cancel_sequence(self):
-        self.cancelled = True
-        if self.future is None:
+        self.stop_event.set()
+        if self.future is None or self.future.cancel():
             self.finish()
 
     def finish(self, error=None):
@@ -46,7 +59,9 @@ class Job(QTimer):
 
     def submit(self, operation):
         pool = self.activity.pool if self.pool is None else self.pool
-        self.future = pool.submit(operation, report=self.report)
+        context = Context()
+        context.run(_stop.set, self.stop_event)
+        self.future = pool.submit(context.run, operation, report=self.report)
         super().start(60)
 
     def poll(self):

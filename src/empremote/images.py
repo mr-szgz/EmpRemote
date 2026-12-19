@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 from weakref import WeakValueDictionary
 
+from .jobs import stop_requested
+
 _downloads = WeakValueDictionary()
 _downloads_lock = Lock()
 
@@ -22,6 +24,8 @@ def read_image(cache, url, number, done, total, report):
         return data, True
     report(f"GET {urlsplit(url).hostname} for torrent {number}", done, total)
     sleep(0.5)
+    if stop_requested():
+        return
     with urlopen(url, timeout=20) as response:
         data = response.read()
         report(f"HTTP {response.status} received {len(data):,} bytes", done + 1, total)

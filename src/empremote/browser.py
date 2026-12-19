@@ -7,6 +7,7 @@ from platformdirs import user_data_path
 from requests.cookies import RequestsCookieJar, create_cookie
 
 from . import APP
+from .jobs import stop_requested
 
 PROFILE = user_data_path(APP, appauthor=False) / "Chrome"
 COOKIES = PROFILE.parent / "session.bin"
@@ -78,7 +79,12 @@ def login(site, *, report):
         )
         page = context.pages[0]
         page.goto(site + "/index.php", wait_until="domcontentloaded")
-        page.locator("#userinfo_username a").wait_for(state="attached", timeout=0)
+        username = page.locator("#userinfo_username a")
+        while not username.count() and not stop_requested():
+            page.wait_for_timeout(200)
+        if stop_requested():
+            context.close()
+            return
         cookies = context.cookies([SITE, "https://www.emparadise.rs", page.url])
         context.close()
     with _cookie_lock:

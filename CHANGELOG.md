@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-18
+
+### Added
+
+- Added Stop to Activity to cancel queued and running work across tabs, including indexing and image downloads. Requests already in progress may take time to finish.
+
+### Changed
+
+- Made torrent grids show titles until covers arrive and display each cover as it downloads during indexing.
+- Made Bookmarks fetch missing covers when reopening saved listings without reindexing torrents.
+
 ## [0.11.0] - 2026-12-18
 
 ### Added

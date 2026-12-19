@@ -37,6 +37,22 @@ def test_sign_in_replaces_encrypted_session(tmp_path, monkeypatch):
     assert start.call_count == 2
 
 
+def test_stop_during_request_spacing(monkeypatch):
+    stopped = False
+
+    def stop(seconds):
+        nonlocal stopped
+        stopped = True
+
+    send = Mock()
+    monkeypatch.setattr(auth, "sleep", stop)
+    monkeypatch.setattr(auth, "stop_requested", lambda: stopped)
+    monkeypatch.setattr(auth.Session, "send", send)
+    with auth.TrackerSession() as client:
+        assert client.get("https://test.invalid/") is None
+    send.assert_not_called()
+
+
 def test_request_spacing_across_sessions(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

@@ -209,6 +209,7 @@ class DetailDock(QDockWidget):
         self.loader = Job(self, window.activity, background=True)
         self.delay = QTimer(self, interval=500, singleShot=True)
         self.delay.timeout.connect(self.fetch)
+        window.activity.stop_requested.connect(self.delay.stop)
         self.number = None
         self.data = None
         self.generation = 0

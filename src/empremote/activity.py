@@ -4,11 +4,12 @@ from datetime import datetime
 from time import monotonic
 from traceback import extract_tb
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
+    QHBoxLayout,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -30,6 +31,8 @@ class Task:
 
 
 class Activity(QDockWidget):
+    stop_requested = Signal()
+
     def __init__(self, window, threads=1, image_threads=4, index_threads=1):
         super().__init__("Activity", window)
         self.setObjectName("activity")
@@ -47,9 +50,15 @@ class Activity(QDockWidget):
         self.setWidget(panel)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(4, 0, 4, 4)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.clicked.connect(self.stop_all)
+        buttons.addWidget(self.stop_button)
+        buttons.addStretch()
         self.copy_button = QPushButton("Copy logs")
         self.copy_button.clicked.connect(self.copy_logs)
-        layout.addWidget(self.copy_button, alignment=Qt.AlignRight)
+        buttons.addWidget(self.copy_button)
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=5000)
         self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
@@ -63,6 +72,18 @@ class Activity(QDockWidget):
         self.progress = self.bars[0]
         self.progress.setValue(0)
         self.progress.setFormat("Idle")
+
+    def stop_all(self):
+        self.stop_requested.emit()
+        for pool in (self.pool, self.image_pool, self.index_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
+        self.pool = ThreadPoolExecutor(max_workers=self.pool_size)
+        self.image_pool = ThreadPoolExecutor(max_workers=self.image_pool_size)
+        self.index_pool = ThreadPoolExecutor(max_workers=self.index_pool_size)
+        # Batches cancel their own log-only workers and may finish synchronously.
+        for job, task in tuple(self.active.items()):
+            if not task.log_only:
+                job.cancel_sequence()
 
     def configure_threads(self, threads):
         self.threads = threads

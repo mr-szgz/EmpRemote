@@ -287,6 +287,8 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     dock.write("Latest entry")
     assert bar.value() == bar.maximum()
     assert dock.copy_button.geometry().right() == dock.log.geometry().right()
+    assert dock.stop_button.geometry().left() == dock.log.geometry().left()
+    assert dock.stop_button.y() == dock.copy_button.y()
     assert dock.copy_button.geometry().bottom() < dock.log.geometry().top()
     dock.begin(1, "Index bookmark details")
     dock.update_task(1, "Torrent 42 - Reading tags", 5, 20, step=(3, 4))
@@ -301,6 +303,56 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     assert "Cancelled" in overall.text()
     dock.copy_button.click()
     clipboard.setText.assert_called_once_with(dock.log.toPlainText())
+
+
+def test_stop_all_activity(qtbot, monkeypatch, tmp_path):
+    from threading import Event
+
+    from empremote.jobs import Job, stop_requested
+
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat)
+    monkeypatch.setattr(app, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    window = app.Window()
+    qtbot.addWidget(window)
+    dock = window.activity
+    qtbot.waitUntil(lambda: not dock.active)
+    page = window.pages[0]
+    page.index_numbers.append(42)
+    page.index_timer.start(60000)
+    entered, release = Event(), Event()
+    received, queued = Mock(), Mock()
+
+    def work(*, report):
+        entered.set()
+        release.wait(3)
+        return stop_requested()
+
+    window.job.start("Running", work, received)
+    qtbot.waitUntil(entered.is_set)
+    waiting = Job(window, dock, background=True)
+    waiting.start("Queued", queued, received)
+    for batch, pool in (
+        (page.index_job, dock.index_pool),
+        (page.view.loader, dock.image_pool),
+    ):
+        batch.start("Batch", pool, 1, [(1,), (2,)], Mock(), lambda result: 60000)
+    qtbot.waitUntil(lambda: page.index_job.done == page.view.loader.done == 1)
+    dock.stop_button.click()
+    release.set()
+    qtbot.waitUntil(lambda: not dock.active)
+    assert window.job.future.result() is True
+    assert not page.index_timer.isActive() and not page.index_numbers
+    assert page.index_job.cancelled and page.view.loader.cancelled
+    assert waiting.future.cancelled()
+    queued.assert_not_called()
+    received.assert_not_called()
+    assert window.job.controls.isEnabled()
+    window.job.start("New job", lambda report: stop_requested(), received)
+    qtbot.waitUntil(lambda: not dock.active)
+    received.assert_called_once_with(False)
 
 
 def test_overlapping_activity(qtbot):

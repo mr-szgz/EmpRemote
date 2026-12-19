@@ -6,6 +6,7 @@ from weakref import WeakValueDictionary
 
 import libtorrent as lt
 
+from .jobs import stop_requested
 from .tracker import torrent_bytes
 
 
@@ -44,15 +45,22 @@ _lookups_lock = Lock()
 
 
 def lookup(cache, site, number, *, report):
-    return read_torrent(cache, site, number, report)[0]
+    result = read_torrent(cache, site, number, report)
+    if not stop_requested():
+        return result[0]
 
 
 def read_torrent(cache, site, number, report):
     with _lookups_lock:
         lock = _lookups.setdefault((site, number), Lock())
     with lock:
+        if stop_requested():
+            return
         source, item = cache.torrent_source(site, number)
-        data, cached = torrent_bytes(cache, site, number, source, item, report)
+        result = torrent_bytes(cache, site, number, source, item, report)
+        if stop_requested():
+            return
+        data, cached = result
         details = torrent_details(data, site, number, item)
         cache.store_details(site, number, asdict(details))
         return details, cached
@@ -114,5 +122,7 @@ def index_detail(cache, site, number, index, total, *, report):
         report(f"Torrent {number} - {message}", index, total)
 
     result = read_torrent(cache, site, number, progress)
+    if stop_requested():
+        return
     report(f"Indexed torrent {number}", index + 1, total)
     return result

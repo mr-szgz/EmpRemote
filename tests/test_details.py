@@ -354,6 +354,7 @@ def test_removed_favourite_does_not_queue_existing_bookmarks(window):
 
 
 def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
+    window.cache.store_thumbnail("https://img.invalid/cover", b"P6\n1 1\n255\nabc")
     page = window.pages[0]
     site = window.site()
     fetched = []
@@ -395,6 +396,9 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
         site + "/bookmarks.php?page=3",
     ]
     assert indexed == [18, 19]
+    qtbot.waitUntil(
+        lambda: all(not item.icon().isNull() for item in page.view.numbers.values())
+    )
     assert {i for i, _ in window.cache.history(site)} == {17, 18, 19}
     assert "3 unique bookmarks  3/3" in window.activity.log.toPlainText()
 
@@ -403,6 +407,7 @@ def test_parallel_detail_index(window, qtbot, monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Event, Thread
 
+    window.cache.store_thumbnail("https://img.invalid/cover", b"P6\n1 1\n255\nabc")
     gates = {21: Event(), 22: Event()}
     cookies = {}
 
@@ -965,6 +970,78 @@ def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not search.view.pending)
     assert all(not search.view.item(i).icon().isNull() for i in range(2))
     download.assert_not_called()
+
+
+def test_covers_appear_during_indexing(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[0]
+    listing = grid_listing(window, [21, 22, 23])
+    listing.rows[0].cover = SITE + "/21"
+    listing.rows[1].cover = SITE + "/22"
+    release_image, release_index = Event(), Event()
+
+    def open_image(url, timeout):
+        if url == SITE + "/22":
+            release_image.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    def read_bytes(cache, site, number, source, item, report):
+        if number == 21:
+            release_index.wait(5)
+        return torrent_file(), True
+
+    request = Mock(side_effect=open_image)
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(details, "torrent_bytes", read_bytes)
+    page.render(listing)
+    window.tabs.setCurrentWidget(page)
+    items = page.view.numbers
+    qtbot.waitUntil(lambda: page.index_job.isActive() and not items[21].icon().isNull())
+    assert items[22].icon().isNull() and items[23].icon().isNull()
+    assert page.view.loader.isActive()
+    release_index.set()
+    qtbot.waitUntil(lambda: page.index_position == 3)
+    release_image.set()
+    qtbot.waitUntil(lambda: all(not item.icon().isNull() for item in items.values()))
+    assert request.call_count == 3
+    assert not page.view.loader.isActive()
+
+
+def test_stop_restored_covers(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[0]
+    rows = grid_listing(window, range(100, 165)).rows
+    for row in rows:
+        row.cover = SITE + f"/{row.number}"
+    account = tracker.urlsplit(window.site()).hostname + "/1"
+    window.cache.store_bookmarks(account, rows)
+    release = Event()
+
+    def open_image(url, timeout):
+        release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    request = Mock(side_effect=open_image)
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    page.restore()
+    window.tabs.setCurrentWidget(page)
+    qtbot.waitUntil(lambda: request.called)
+    assert page.cover_queue
+    assert not page.index_job.isActive() and not page.index_numbers
+    window.activity.stop_button.click()
+    release.set()
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert not page.cover_queue
+    assert request.call_count <= window.activity.image_threads
+    assert all(item.icon().isNull() for item in page.view.numbers.values())
 
 
 def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):

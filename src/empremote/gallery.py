@@ -11,7 +11,7 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 
 from .images import image
-from .jobs import Job
+from .jobs import Job, stop_requested
 
 _scan_lock = Lock()
 IMAGE_TYPES = {"jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "avif"}
@@ -28,6 +28,8 @@ def scan_links(links, *, report):
         ),
     ):
         while pending:
+            if stop_requested():
+                return
             link = pending.popleft()
             if link in seen:
                 continue
@@ -45,6 +47,8 @@ def scan_links(links, *, report):
                 if source.category != "directlink":
                     sleep(1)
                 for kind, url, meta in source:
+                    if stop_requested():
+                        return
                     if kind == Message.Queue and url not in seen:
                         pending.append(url)
                     elif (
@@ -63,6 +67,7 @@ class Gallery(QListWidget):
         self.loader = Job(self, window.activity, background=True)
         self.timer = QTimer(self, singleShot=True, interval=140)
         self.timer.timeout.connect(self.load_visible)
+        window.activity.stop_requested.connect(self.timer.stop)
         self.setViewMode(QListWidget.IconMode)
         self.setMovement(QListWidget.Static)
         self.setResizeMode(QListWidget.Adjust)
@@ -109,7 +114,7 @@ class Gallery(QListWidget):
                 partial(
                     image,
                     self.cache,
-                    self.pending.pop(index),
+                    self.pending[index],
                     self.number,
                     len(visible) - len(waiting),
                     len(visible),
@@ -119,6 +124,7 @@ class Gallery(QListWidget):
 
     def display(self, pending, index, result):
         if pending is self.pending:
+            del pending[index]
             data, _ = result
             pixmap = QPixmap()
             pixmap.loadFromData(data)

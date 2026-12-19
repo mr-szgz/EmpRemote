@@ -43,7 +43,6 @@ class Collage(TorrentGrid):
 
     def __init__(self, window):
         super().__init__(window)
-        self.view.covers.show_titles = True
         self.row.addStretch()
         self.count_label = QLabel()
         self.row.addWidget(self.count_label)
@@ -204,12 +203,15 @@ class Bookmarks(TorrentGrid):
         if result.rows:
             self.listing = result
             self.add_rows(result.rows, index_missing=False)
+            self.queue_covers(self.view.numbers)
             self.update_count()
             self.window.activity.write(
                 f"[Bookmarks] Restored {self.view.count():,} bookmarks from DuckDB"
             )
 
     def show_batch(self, rows):
+        if self.pages_job.cancelled:
+            return
         if self.listing is None:
             self.listing = tracker.Listing(
                 self.window.site() + tracker.BOOKMARKS, [], {}

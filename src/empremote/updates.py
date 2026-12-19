@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import APP
-from .jobs import Job
+from .jobs import Job, stop_requested
 
 RELEASES = "https://api.github.com/repos/mr-szgz/EmpRemote/releases?per_page=100"
 
@@ -75,6 +75,8 @@ def download_release(assets, *, report):
         partial.open("wb") as output,
     ):
         while chunk := response.read(1024 * 1024):
+            if stop_requested():
+                return
             output.write(chunk)
             digest.update(chunk)
             transferred += len(chunk)
@@ -128,6 +130,7 @@ class UpdateDialog(QDialog):
         self.setWindowTitle("Check for updates")
         self.current = version("empremote")
         self.job = Job(self, parent.activity, background=True)
+        self.job.finished.connect(self.job_finished)
         self.job.progress.connect(self.update_progress)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"Installed version {self.current}"))
@@ -170,6 +173,13 @@ class UpdateDialog(QDialog):
         self.job.start(
             "Download update", partial(download_release, self.assets), self.receive
         )
+
+    def job_finished(self):
+        if self.job.cancelled:
+            self.progress.hide()
+            self.check.setEnabled(True)
+            self.download.setEnabled(self.assets is not None)
+            self.status.setText("Cancelled")
 
     def update_progress(self, done, total):
         self.progress.setRange(0, total)
