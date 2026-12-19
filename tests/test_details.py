@@ -1156,10 +1156,11 @@ def test_notifications(window, qtbot, monkeypatch):
     client = Mock()
     client.get.side_effect = response
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
-    confirm = Mock(side_effect=[app.QMessageBox.Cancel, app.QMessageBox.Yes])
+    confirm = Mock()
     monkeypatch.setattr(app.QMessageBox, "warning", confirm)
     page = window.by_kind("Notifications")
     window.tabs.setCurrentWidget(page)
+    assert page.clear_button.text() == "Clear Notifications (0)"
     assert not page.clear_button.isEnabled()
     qtbot.waitUntil(lambda: page.view.count() == 2)
     assert page.pages_job.isActive()
@@ -1182,13 +1183,12 @@ def test_notifications(window, qtbot, monkeypatch):
     group_tab = window.tabs.currentWidget()
     assert group_tab.count_label.text() == "3 torrents"
     group_tab.view.numbers[17].setSelected(True)
-    group_tab.clear_button.click()
-    assert confirm.call_args.args[-1] == app.QMessageBox.Cancel
-    assert client.get.call_count == 2
+    assert group_tab.clear_button.text() == "Clear Notifications (1)"
     group_tab.view.numbers[18].setSelected(True)
+    assert group_tab.clear_button.text() == "Clear Notifications (2)"
     group_tab.clear_button.click()
     qtbot.waitUntil(lambda: not window.job.isActive())
-    assert "2 selected notifications" in confirm.call_args.args[2]
+    confirm.assert_not_called()
     assert [call.args[0] for call in client.get.call_args_list] == [
         url,
         next_url,
@@ -1198,6 +1198,7 @@ def test_notifications(window, qtbot, monkeypatch):
         + "/torrents.php?action=notify_clearitem&torrentid=118&auth=fixture",
     ]
     assert list(group_tab.view.numbers) == [19]
+    assert group_tab.clear_button.text() == "Clear Notifications (0)"
     assert not group_tab.clear_button.isEnabled()
     assert list(page.view.numbers) == [19]
     page.collection.setCurrentIndex(0)
@@ -1252,9 +1253,11 @@ def test_stop_during_notification_clear(window, qtbot, monkeypatch):
     client = Mock()
     client.get.side_effect = clear
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
-    monkeypatch.setattr(
-        app.QMessageBox, "warning", Mock(return_value=app.QMessageBox.Yes)
-    )
+    page.view.selectAll()
+    assert page.clear_button.text() == "Clear Notifications (2)"
+    page.view.clearSelection()
+    assert page.clear_button.text() == "Clear Notifications (0)"
+    assert not page.clear_button.isEnabled()
     page.view.selectAll()
     page.clear_button.click()
     qtbot.waitUntil(requested.is_set)

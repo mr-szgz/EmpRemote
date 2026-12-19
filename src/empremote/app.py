@@ -160,52 +160,38 @@ class NotificationActions:
 
     def __init__(self, window):
         super().__init__(window)
-        self.clear_button = button(self.footer, "Clear Selected", self.clear_selected)
-        self.clear_button.setEnabled(False)
+        self.clear_button = button(self.footer, "", self.clear_selected)
         self.view.itemSelectionChanged.connect(self.update_clear_button)
+        self.update_clear_button()
 
     def update_clear_button(self):
+        count = len(self.view.selectedItems())
+        self.clear_button.setText(f"Clear Notifications ({count:,})")
         self.clear_button.setEnabled(
             not NO_PROFILE
-            and bool(self.view.selectedItems())
+            and count > 0
             and not self.window.notifications.pages_job.isActive()
         )
 
     def clear_selected(self):
         links = [self.listing.clear_links[item.download] for item in self.selected()]
-        count = len(links)
-        label = (
-            "1 selected notification"
-            if count == 1
-            else f"{count:,} selected notifications"
+        completed = set()
+        # Job skips its result callback on Stop. Apply completed clears even then.
+        self.window.job.finished.connect(
+            partial(self.window.notifications.cleared, completed),
+            Qt.ConnectionType.SingleShotConnection,
         )
-        if (
-            QMessageBox.warning(
-                self,
-                "Clear Selected",
-                f"Permanently clear {label} from the tracker? This cannot be undone.",
-                QMessageBox.Yes | QMessageBox.Cancel,
-                QMessageBox.Cancel,
-            )
-            == QMessageBox.Yes
-        ):
-            completed = set()
-            # Job skips its result callback on Stop. Apply completed clears even then.
-            self.window.job.finished.connect(
-                partial(self.window.notifications.cleared, completed),
-                Qt.ConnectionType.SingleShotConnection,
-            )
-            self.window.job.start(
-                "Clear selected notifications",
-                partial(
-                    tracker.clear_notifications,
-                    self.listing,
-                    links,
-                    self.window.cache,
-                    completed.add,
-                ),
-                None,
-            )
+        self.window.job.start(
+            "Clear selected notifications",
+            partial(
+                tracker.clear_notifications,
+                self.listing,
+                links,
+                self.window.cache,
+                completed.add,
+            ),
+            None,
+        )
 
 
 class NotificationGroup(NotificationActions, Collage):

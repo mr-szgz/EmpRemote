@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-19
+
 ### Added
 
 - Added Grabbed, Snatched, and Bookmarked to Torrent Details.
@@ -15,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Showed file extensions and counts in separate columns in Torrent Details.
+- Changed Clear Notifications to show the selected count and clear those notifications immediately without a confirmation prompt.
+- Displayed file extensions and counts in separate columns in Torrent Details.
 - Loaded torrent history in pages of 128 rows and kept up to three pages in memory while scrolling.
 - Moved database reads off the main thread during startup and restored bookmarks and notifications in batches.
 
