@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from .cache import HistorySnapshot
 from .details import STATUS_LABELS, lookup, torrent_id
 from .gallery import Gallery, scan_links
-from .images import image
+from .images import cover_orientation, image
 from .jobs import Job
 
 
@@ -415,7 +415,7 @@ class PropertyList(QTreeWidget):
         for label, value in data.properties.items():
             if isinstance(value, list):
                 self.add_group(label, label.removesuffix("s"), value)
-            elif value:
+            elif value or label == "Orientation":
                 self.add_value(label, value)
         self.links = self.add_group("Links", "Link", data.links)
         self.images = None
@@ -527,6 +527,8 @@ class DetailDock(QDockWidget):
         data.properties["Bookmarked"] = STATUS_LABELS[
             self.window.is_bookmarked(data.number)
         ]
+        if data.cover:
+            data.properties["Orientation"] = ""
         self.properties.populate(data, show_title=not in_tab)
         self.cover.setVisible(bool(data.cover))
         self.content.show()
@@ -552,7 +554,9 @@ class DetailDock(QDockWidget):
         self.update_property("Bookmarked", self.window.is_bookmarked(self.data.number))
 
     def update_property(self, label, status):
-        value = STATUS_LABELS[status]
+        self.set_property_value(label, STATUS_LABELS[status])
+
+    def set_property_value(self, label, value):
         self.data.properties[label] = value
         item = self.properties.findItems(label, Qt.MatchExactly)[0]
         item.setText(1, value)
@@ -673,3 +677,5 @@ class DetailDock(QDockWidget):
         pixmap = QPixmap()
         pixmap.loadFromData(data)
         self.cover.setPixmap(pixmap)
+        self.set_property_value("Orientation", cover_orientation(pixmap))
+        self.window.detail_cover_loaded.emit(self.number, data)

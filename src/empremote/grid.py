@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
 
 from . import NO_PROFILE, tracker
 from .details import index_detail, lookup
-from .images import image
+from .images import cover_orientation, image
 from .jobs import Job
 from .tags import Tags
 
@@ -135,6 +135,8 @@ class TorrentItem(QListWidgetItem):
         self.setData(Qt.AccessibleTextRole, torrent.title)
         self.setData(Qt.UserRole, torrent)
         self.uploaded = torrent.uploaded
+        self.orientation = None
+        self.deferred = False
 
     @cached_property
     def upload_time(self):
@@ -146,6 +148,7 @@ class TorrentItem(QListWidgetItem):
 
 class Grid(QListWidget):
     cache_checked = Signal(list)
+    cover_ready = Signal(int)
     selecting_all = Signal()
 
     def __init__(self, window):
@@ -277,10 +280,13 @@ class Grid(QListWidget):
     def set_cover(self, number, data):
         pixmap = QPixmap()
         pixmap.loadFromData(data)
+        item = self.numbers[number]
+        item.orientation = cover_orientation(pixmap)
         if pixmap.width() > 416:
             pixmap = pixmap.scaledToWidth(416, Qt.SmoothTransformation)
-        self.numbers[number].setIcon(QIcon(pixmap))
+        item.setIcon(QIcon(pixmap))
         self.pending.pop(number, None)
+        self.cover_ready.emit(number)
         if self.covers.masonry:
             self.scheduleDelayedItemsLayout()
 
@@ -544,6 +550,10 @@ class TorrentGrid(Browser):
         self.cached_order = []
         self.view = Grid(window)
         self.view.selecting_all.connect(self.finish_rows)
+        self.view.cover_ready.connect(self.cover_ready)
+        window.detail_cover_loaded.connect(self.detail_cover_loaded)
+        self.fill_timer = QTimer(self, singleShot=True)
+        self.fill_timer.timeout.connect(self.fill_filtered_view)
         scroll = self.view.verticalScrollBar()
         scroll.valueChanged.connect(self.scroll_rows)
         self.connect_view()
@@ -585,6 +595,10 @@ class TorrentGrid(Browser):
             ["All Torrents", "Snatched", "Grabbed", "Bookmarked"]
         )
         self.status_filter.currentIndexChanged.connect(self.filter_rows)
+        self.orientation_filter = QComboBox()
+        self.orientation_filter.setAccessibleName("Filter by cover orientation")
+        self.orientation_filter.addItems(["All Orientations", "Portrait", "Landscape"])
+        self.orientation_filter.currentIndexChanged.connect(self.filter_rows)
         window.cache.statuses_changed.connect(self.update_statuses)
         window.bookmarks_changed.connect(self.refresh_bookmarked)
         self.sort_order = QComboBox()
@@ -610,6 +624,7 @@ class TorrentGrid(Browser):
         filters.addWidget(self.title_filter, 1)
         filters.addWidget(self.size_filter)
         filters.addWidget(self.status_filter)
+        filters.addWidget(self.orientation_filter)
         filters.addWidget(self.sort_order)
         layout.addLayout(filters)
         layout.addWidget(self.view, 1)
@@ -659,6 +674,7 @@ class TorrentGrid(Browser):
         self.index_numbers.clear()
 
     def clear_grid(self):
+        self.fill_timer.stop()
         self.deferred.clear()
         self.remaining.clear()
         self.cached_order.clear()
@@ -756,8 +772,22 @@ class TorrentGrid(Browser):
             if row.number in selected:
                 limit = max(limit, position)
             if row.number in self.view.numbers and position > limit:
-                self.view.numbers[row.number].setHidden(True)
+                item = self.view.numbers[row.number]
+                item.deferred = True
+                item.setHidden(True)
         self.append_rows(limit)
+
+    def fill_filtered_view(self):
+        # A batch of hidden cards may leave no scrollbar to request the next one.
+        if (
+            self.remaining
+            and self.orientation_filter.currentIndex()
+            and not self.view.unchecked
+            and not self.view.loader.isActive()
+            and not self.cover_queue
+            and self.view.verticalScrollBar().maximum() == 0
+        ):
+            self.append_rows()
 
     def scroll_rows(self, value):
         bar = self.view.verticalScrollBar()
@@ -771,6 +801,8 @@ class TorrentGrid(Browser):
         while self.remaining and self.remaining[0].number in self.view.numbers:
             batch.append(self.remaining.popleft())
         self.populate_cached(batch)
+        if self.remaining and self.orientation_filter.currentIndex():
+            self.fill_timer.start()
 
     def populate_cached(self, batch):
         added = self.view.populate(batch)
@@ -786,6 +818,7 @@ class TorrentGrid(Browser):
                 self.queue_covers(added)
             self.update_fetch_button()
         for row in batch:
+            self.view.numbers[row.number].deferred = False
             self.filter_item(row.number)
         self.view.tracker_order = [
             self.view.numbers[n] for n in self.deferred if n in self.view.numbers
@@ -865,9 +898,24 @@ class TorrentGrid(Browser):
             and self.title_query in torrent.title.casefold()
         )
 
+    def detail_cover_loaded(self, number, data):
+        if number in self.view.numbers and self.view.numbers[number].icon().isNull():
+            self.display_image((number, data))
+
+    def cover_ready(self, number):
+        if self.orientation_filter.currentIndex():
+            self.filter_item(number)
+
     def filter_item(self, number):
         item = self.view.numbers[number]
-        hidden = not self.matches(item.data(Qt.UserRole))
+        hidden = (
+            item.deferred
+            or not self.matches(item.data(Qt.UserRole))
+            or (
+                self.orientation_filter.currentIndex() != 0
+                and item.orientation != self.orientation_filter.currentText()
+            )
+        )
         if hidden and item.isSelected():
             item.setSelected(False)
         item.setHidden(hidden)
@@ -891,6 +939,8 @@ class TorrentGrid(Browser):
         # A replacement grid can finish its cache check while old requests drain.
         if self.view.loader.cancelled:
             self.load_covers()
+        elif self.remaining and self.orientation_filter.currentIndex():
+            self.fill_timer.start()
         self.update_fetch_button()
 
     def queue_covers(self, numbers):
@@ -915,6 +965,12 @@ class TorrentGrid(Browser):
         self.cover_queue.extend(ordered)
 
     def covers_checked(self, numbers):
+        if (
+            self.remaining
+            and self.orientation_filter.currentIndex()
+            and not self.view.unchecked
+        ):
+            self.fill_timer.start()
         items = [
             (n, self.view.pending[n])
             for n in numbers

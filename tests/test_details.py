@@ -459,6 +459,10 @@ def test_cover_fits_splitter(window, qtbot):
     cover = dock.cover
     qtbot.waitUntil(lambda: not cover.pixmap().isNull())
     assert cover.pixmap().width() == 1
+    assert (
+        dock.properties.findItems("Orientation", Qt.MatchExactly)[0].text(1)
+        == "Landscape"
+    )
 
     for height in (320, 60, 360):
         dock.content.moveSplitter(height, 1)
@@ -1081,6 +1085,103 @@ def test_bookmarks_status_filter(window):
     page.status_filter.setCurrentText("All Torrents")
     assert page.hide_snatched.isEnabled()
     assert page.view.numbers[30].isHidden()
+
+
+def test_orientation_menus(window, qtbot):
+    pages = list(window.pages)
+    for kind in (app.Collage, app.NotificationGroup, app.RankingGroup):
+        group = kind(window)
+        qtbot.addWidget(group)
+        pages.append(group)
+    for page in pages:
+        menu = page.orientation_filter
+        assert menu.currentIndex() == 0
+        assert [menu.itemText(i) for i in range(menu.count())] == [
+            "All Orientations",
+            "Portrait",
+            "Landscape",
+        ]
+
+
+@pytest.mark.parametrize("layout", ["Grid", "Masonry"])
+def test_orientation_filter(window, layout):
+    page = window.by_kind("Search")
+    page.layout_mode.setCurrentText(layout)
+    menu = page.orientation_filter
+    page.add_rows(grid_listing(window, [30, 31, 32, 40]).rows, index_missing=False)
+    page.sort_order.setCurrentText("Title Z–A")
+    page.title_filter.setText("3")
+
+    def visible():
+        return [
+            page.item_id(item)
+            for i in range(page.view.count())
+            if not (item := page.view.item(i)).isHidden()
+        ]
+
+    assert visible() == [32, 31, 30]
+    page.view.numbers[31].setSelected(True)
+    menu.setCurrentText("Portrait")
+    assert not visible()
+    assert not page.selected()
+    portrait = b"P6\n2 3\n255\n" + b"abc" * 6
+    page.display_image((30, portrait))
+    page.display_image((31, b"P6\n2 2\n255\n" + b"abc" * 4))
+    page.display_image((40, portrait))
+    assert visible() == [30]
+    page.add_rows(grid_listing(window, [33]).rows, index_missing=False)
+    page.display_image((33, portrait))
+    assert visible() == [33, 30]
+    menu.setCurrentText("Landscape")
+    page.display_image((32, b"P6\n3 2\n255\n" + b"abc" * 6))
+    assert visible() == [32, 31]
+    menu.setCurrentIndex(0)
+    assert visible() == [33, 32, 31, 30]
+
+
+def test_orientation_beyond_first_cached_batch(window, qtbot):
+    page = window.by_kind("Bookmarks")
+    listing = grid_listing(window, range(200, 460))
+    listing.rows[-1].cover = SITE + "/tall"
+    window.cache.store_thumbnail(SITE + "/tall", b"P6\n1 2\n255\nabcdef")
+    page.render(listing, cached_details={})
+    window.tabs.setCurrentWidget(page)
+    assert page.view.count() == 128
+    page.orientation_filter.setCurrentText("Portrait")
+    qtbot.waitUntil(
+        lambda: 459 in page.view.numbers and not page.view.numbers[459].isHidden()
+    )
+    assert page.view.numbers[200].isHidden()
+    page.orientation_filter.setCurrentIndex(0)
+    assert not page.view.numbers[200].isHidden()
+
+
+def test_orientation_details_loaded_after_metadata(window, qtbot, monkeypatch):
+    from threading import Event
+
+    ready = Event()
+
+    def read_cover(*args, **kwargs):
+        ready.wait(5)
+        return b"P6\n1 2\n255\nabcdef", True
+
+    monkeypatch.setattr("empremote.torrents.image", read_cover)
+    page = window.by_kind("Collages")
+    page.add_rows(grid_listing(window, [35]).rows, index_missing=False)
+    page.orientation_filter.setCurrentText("Portrait")
+    store_fixture(window, 35, SITE + "/new")
+    window.open_torrent(35)
+    dock = window.details
+    qtbot.waitUntil(lambda: dock.loader.isActive())
+    assert page.view.numbers[35].isHidden()
+    ready.set()
+    qtbot.waitUntil(lambda: not dock.loader.isActive())
+    assert dock.data.properties["Orientation"] == "Portrait"
+    assert (
+        dock.properties.findItems("Orientation", Qt.MatchExactly)[0].text(1)
+        == "Portrait"
+    )
+    assert not page.view.numbers[35].isHidden()
 
 
 def test_grid_selection_with_filter(window):

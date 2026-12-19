@@ -9,6 +9,15 @@ from empremote.cache import Cache
 
 
 @pytest.mark.parametrize(
+    "width,height,expected",
+    [(1200, 800, "Landscape"), (800, 800, "Landscape"), (800, 1200, "Portrait")],
+)
+def test_cover_orientation(width, height, expected):
+    cover = QImage(width, height, QImage.Format_RGB32)
+    assert images.cover_orientation(cover) == expected
+
+
+@pytest.mark.parametrize(
     "preset, edge",
     [("Best", 2560), ("High", 1920), ("Medium", 1280), ("Low", 832), ("Smallest", 512)],
 )

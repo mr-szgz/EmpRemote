@@ -23,6 +23,11 @@ _downloads = WeakValueDictionary()
 _downloads_lock = Lock()
 
 
+def cover_orientation(cover):
+    ratio = cover.width() / cover.height()
+    return "Landscape" if ratio >= 1 else "Portrait"
+
+
 def encode_image(source, preset):
     limit, quality = IMAGE_PRESETS[preset]
     if max(source.width(), source.height()) > limit:

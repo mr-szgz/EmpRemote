@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-19
+
+### Added
+
+- Added an Orientation filter to every torrent grid. Choose Portrait or Landscape, or keep All Orientations to include torrents without covers. Square covers count as Landscape.
+- Added Orientation to Torrent Details. Both the filter and the details panel update as covers load.
+
 ### Changed
 
 - Renamed the Index Details button to Fetch Details in torrent grids.

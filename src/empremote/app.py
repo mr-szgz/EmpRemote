@@ -731,6 +731,7 @@ class StartupProgress(QProgressDialog):
 
 class Window(QMainWindow):
     bookmarks_changed = Signal()
+    detail_cover_loaded = Signal(int, object)
 
     def is_bookmarked(self, number):
         return number in self.bookmark_ids
