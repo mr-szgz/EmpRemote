@@ -126,7 +126,7 @@ def test_grid(qtbot, monkeypatch, tmp_path):
         "Open Torrent",
         "Download",
         "Download to Folder",
-        "Refresh",
+        "Fetch Bookmarks",
     ]
     assert (
         page.footer.itemAt(page.footer.count() - 1).widget()
@@ -333,6 +333,11 @@ def test_top10(qtbot, monkeypatch, tmp_path):
         ranking("week", 500, [1, 11]),
         overview,
         ranking("week", 500, [11, 1]),
+        response(
+            tracker.TOP10,
+            group("month", 10, [1]) + group("day", 10, [2]) + group("week", 10, [3]),
+        ),
+        ranking("week", 100, range(1, 101)),
     ]
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     window = app.Window()
@@ -392,6 +397,59 @@ def test_top10(qtbot, monkeypatch, tmp_path):
     assert page.limit.value() == 500
     assert group_tab.view.count() == 37
     assert client.get.call_count == 8
+    page.limit.setValue(37)
+    window.tabs.tabBar().moveTab(window.tabs.indexOf(page), 1)
+    page.layout_mode.setCurrentIndex(1)
+    page.sort_order.setCurrentText("Title Z–A")
+    page.orientation_filter.setCurrentText("Portrait")
+    window.close()
+
+    restored = app.Window()
+    qtbot.addWidget(restored)
+    page = restored.by_kind("Top 10")
+    assert restored.tabs.currentWidget() is page
+    assert restored.tabs.tabText(1) == "Top Torrents"
+    assert page.layout_mode.currentIndex() == 1
+    assert page.sort_order.currentText() == "Title Z–A"
+    assert page.orientation_filter.currentText() == "Portrait"
+    assert page.limit.value() == 37
+    page.refresh_button.click()
+    qtbot.waitUntil(lambda: page.view.count() == 37)
+    assert page.collection.currentText() == "week"
+    assert set(page.view.numbers) == set(range(1, 38))
+    assert client.get.call_count == 10
+    client.get.assert_called_with(
+        SITE + "/top10.php?type=torrents&limit=100&details=week", timeout=30
+    )
+
+
+def test_fetch_labels(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(app.CachedGrid, "restore", Mock())
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "labels.ini"), QSettings.IniFormat),
+    )
+    window = app.Window()
+    qtbot.addWidget(window)
+    window.show()
+    for kind, text in {
+        "Bookmarks": "Fetch Bookmarks",
+        "Collages": "Fetch Collages",
+        "Notifications": "Fetch Notifications",
+        "Top 10": "Fetch Rankings",
+    }.items():
+        page = window.by_kind(kind)
+        window.tabs.setCurrentWidget(page)
+        qtbot.waitUntil(lambda: not window.activity.active)
+        button = page.footer.itemAt(3).widget()
+        assert button is page.refresh_button
+        assert button.text() == text
+        assert button.width() >= button.sizeHint().width()
+        assert page.footer.geometry().contains(button.geometry())
 
 
 def test_collages():

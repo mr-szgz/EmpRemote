@@ -125,7 +125,7 @@ class Collages(Collage):
         self.selector = selector
         selector.addWidget(self.open_button)
         self.body.insertLayout(1, selector)
-        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button = QPushButton(f"Fetch {self.kind}")
         self.refresh_button.clicked.connect(self.refresh)
         self.footer.insertWidget(3, self.refresh_button)
         if self.paginated:
@@ -193,9 +193,11 @@ class RankingGroup(Collage):
 
 class Top10(RankingGroup):
     kind = "Top 10"
+    display_name = "Top Torrents"
 
     def __init__(self, window):
         super().__init__(window)
+        self.ranking = ""
         self.collection = QComboBox()
         self.collection.setAccessibleName("Ranking")
         self.collection.currentIndexChanged.connect(self.select_collection)
@@ -208,10 +210,24 @@ class Top10(RankingGroup):
         selector.addWidget(self.limit)
         self.open_button = button(selector, "Open in New Tab", self.open_collection)
         self.body.insertLayout(1, selector)
-        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button = QPushButton("Fetch Rankings")
         self.footer.insertWidget(3, self.refresh_button)
         self.refresh_button.clicked.connect(self.refresh)
         self.reset()
+
+    def restore_settings(self, settings):
+        super().restore_settings(settings)
+        prefix = f"grids/{self.kind}/"
+        if settings.contains(prefix + "ranking"):
+            self.ranking = settings.value(prefix + "ranking")
+        if settings.contains(prefix + "limit"):
+            self.limit.setValue(settings.value(prefix + "limit", type=int))
+
+    def save_settings(self, settings):
+        super().save_settings(settings)
+        prefix = f"grids/{self.kind}/"
+        settings.setValue(prefix + "ranking", self.ranking)
+        settings.setValue(prefix + "limit", self.limit.value())
 
     def reset(self):
         super().reset()
@@ -225,13 +241,12 @@ class Top10(RankingGroup):
         self.request(self.window.site() + tracker.TOP10)
 
     def render(self, listing, *, cached_details=None):
-        title = self.collection.currentText()
         self.reset()
         self.catalog = listing
         self.rankings = {name: (10, rows) for name, rows in listing.rows}
         self.collection.blockSignals(True)
         self.collection.addItems(list(self.rankings))
-        self.collection.setCurrentText(title)
+        self.collection.setCurrentText(self.ranking)
         self.collection.blockSignals(False)
         self.collection.setEnabled(bool(self.rankings))
         self.select_collection()
@@ -240,6 +255,7 @@ class Top10(RankingGroup):
         if self.collection.currentIndex() < 0:
             return
         title = self.collection.currentText()
+        self.ranking = title
         size = self.limit.value()
         loaded, rows = self.rankings[title]
         self.clear_grid()
@@ -556,7 +572,7 @@ class Bookmarks(CachedGrid, TorrentGrid):
     def __init__(self, window):
         super().__init__(window)
         row = self.row
-        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button = QPushButton("Fetch Bookmarks")
         self.refresh_button.clicked.connect(lambda: self.refresh(index_missing=False))
         self.footer.insertWidget(3, self.refresh_button)
         self.remove_snatched_button = button(
@@ -862,7 +878,7 @@ class Window(QMainWindow):
         ):
             page.restore_settings(self.settings)
             self.pages.append(page)
-            self.tabs.addTab(page, page.kind)
+            self.tabs.addTab(page, page.display_name)
         self.torrents = Torrents(self)
         self.tabs.addTab(self.torrents, "Torrents")
         self.details = DetailDock(self)

@@ -446,6 +446,10 @@ class TorrentWorker(Job):
 
 
 class Browser(QWidget):
+    @property
+    def display_name(self):
+        return self.kind
+
     def __init__(self, window):
         super().__init__()
         self.window = window
@@ -509,7 +513,7 @@ class Browser(QWidget):
 
     def request(self, url):
         self.window.job.start(
-            self.kind,
+            self.display_name,
             partial(tracker.fetch, url, self.kind),
             self.render,
         )

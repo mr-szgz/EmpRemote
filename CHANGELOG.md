@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-19
+
+### Added
+
+- Remembered the selected ranking and result limit across restarts. The first fetch uses both choices even when the tracker changes the ranking order.
+
+### Changed
+
+- Renamed Top 10 to Top Torrents while preserving saved tab positions, layouts, sorting and filters.
+- Replaced Refresh with Fetch Bookmarks, Fetch Rankings, Fetch Collages and Fetch Notifications in the corresponding grids.
+
 ## [0.30.0] - 2026-12-19
 
 ### Added
