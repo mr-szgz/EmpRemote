@@ -45,6 +45,8 @@ CACHES = {
 class Cache(QObject):
     sources_changed = Signal()
     statuses_changed = Signal(str, object)
+    tags_changed = Signal(str, int, object)
+    tags_cleared = Signal()
 
     def __init__(
         self,
@@ -331,6 +333,19 @@ class Cache(QObject):
             ).fetchall()
         return [Torrent(*row) for row in rows]
 
+    def tag_counts(self, site):
+        with self.db.cursor() as db:
+            rows = db.execute(
+                """
+                SELECT tag, count(*) FROM (
+                    SELECT unnest(list_distinct(json_extract(payload, '$.properties.Tags')::VARCHAR[])) AS tag
+                    FROM details WHERE site=?
+                ) WHERE tag <> '' GROUP BY tag
+            """,
+                [site],
+            ).fetchall()
+            return dict(rows)
+
     def grid_details(self, site, numbers):
         with self.db.cursor() as db:
             return db.execute(
@@ -433,6 +448,8 @@ class Cache(QObject):
                 "INSERT OR REPLACE INTO details VALUES (?,?,?,now())",
                 [site, number, json.dumps(data)],
             )
+        if "properties" in data:
+            self.tags_changed.emit(site, number, data["properties"]["Tags"])
 
     def history(self, site):
         with self.db.cursor() as cursor:
@@ -494,6 +511,8 @@ class Cache(QObject):
                     AND source NOT IN (SELECT source FROM torrent_files)
                 """)
             db.commit()
+        if "details" in tables:
+            self.tags_cleared.emit()
         if table in (None, "torrent_sources", "torrent_files", "details", "thumbnails"):
             self.sources_changed.emit()
         return self.measure(report=report)

@@ -1498,7 +1498,7 @@ def test_refresh_filtered_rank_order(window, qtbot, mode):
         if isinstance(page, app.Collages):
             page.collection.setCurrentText("Group")
         page.title_filter.setText("3")
-        page.tags.search.setText("red")
+        page.tags.query = "red"
         page.tags.toggle("red")
         page.tags.toggle("blue", True)
         page.size_filter.checks[1000, 5000].click()
@@ -1510,12 +1510,12 @@ def test_refresh_filtered_rank_order(window, qtbot, mode):
         page.sort_order.setCurrentText("Most seeders first")
         refresh([40])
         assert not visible()
-        assert page.tags.items["blue"].text() == "blue (0)  (excluded)"
+        assert "blue" in page.tags.excluded and not page.tags.index["blue"]
         for numbers in ([30, 31, 32, 40], [32, 31, 40, 30]):
             refresh(numbers)
             assert page.sort_order.currentText() == "Most seeders first"
             assert page.title_filter.text() == "3"
-            assert page.tags.search.text() == "red"
+            assert page.tags.query == "red"
             assert page.tags.included == {"red"} and page.tags.excluded == {"blue"}
             assert page.orientation_filter.currentText() == "Landscape"
             assert page.size_filter.selected == [(1000, 5000)]
@@ -1530,11 +1530,11 @@ def test_refresh_filtered_rank_order(window, qtbot, mode):
         refresh([31, 32])
         assert page.tags.exclusive == "blue"
         assert visible() == [32]
-        page.tags.clear.click()
+        page.tags.clear_filters()
         page.title_filter.clear()
         refresh([30, 40])
         assert visible() == [40, 30]
-        assert not page.tags.clear.isEnabled()
+        assert not page.tags.active_names()
 
 
 @pytest.mark.parametrize("deferred", [False, True])
@@ -1588,7 +1588,7 @@ def test_refresh_late_tags_and_sort_values(window):
     page.status_filter.setCurrentText("New")
     page.sort_order.setCurrentText("Newest uploads first")
     page.render(grid_listing(window, [31, 32]))
-    assert page.tags.items["red"].text() == "red (0)  (included)"
+    assert "red" in page.tags.included and not page.tags.index["red"]
     assert all(item.isHidden() for item in page.view.numbers.values())
     for n, day in [(31, 1), (32, 2)]:
         data = details.Details(
@@ -1606,8 +1606,8 @@ def test_refresh_late_tags_and_sort_values(window):
     assert page.status_filter.currentText() == "New"
     assert page.sort_order.currentText() == "Newest uploads first"
     page.render(grid_listing(window, []))
-    page.tags.clear.click()
-    assert not page.tags.items
+    page.tags.clear_filters()
+    assert not page.tags.active_names()
     page.render(grid_listing(window, [33]))
     assert not page.view.numbers[33].isHidden()
 
@@ -1626,6 +1626,185 @@ def test_bookmark_refresh_resorts_status_changes(window):
         assert page.sort_order.currentText() == "Grabbed first"
 
 
+def test_tags_dock_and_scopes(window, qtbot):
+    from PySide6.QtWidgets import QDockWidget, QSplitter
+
+    dock = window.tags_dock
+    assert [
+        d for d in window.findChildren(QDockWidget) if d.windowTitle() == "Tags"
+    ] == [dock]
+    assert window.dockWidgetArea(dock) == Qt.RightDockWidgetArea
+    assert dock.y() > window.details.y()
+    assert not any(page.findChildren(QSplitter) for page in window.pages)
+    assert [dock.scope.itemText(i) for i in range(dock.scope.count())] == [
+        "All Tags",
+        "Current View",
+        "On-Screen Torrents",
+    ]
+    assert dock.scope.currentIndex() == 0
+    search = window.by_kind("Search")
+    cache_tags(window, 18, ["blue", "blue", "demo"])
+    cache_tags(window, 19, ["outside"])
+    window.cache.store_details(
+        "https://other.invalid", 20, {"properties": {"Tags": ["other"]}}
+    )
+    search.add_rows(grid_listing(window, [17, 18]).rows, index_missing=False)
+    window.tabs.setCurrentWidget(search)
+    qtbot.waitUntil(lambda: dock.counts == {"demo": 2, "blue": 1, "outside": 1})
+    cache_tags(window, 21, ["new"])
+    qtbot.waitUntil(lambda: "new" in dock.items)
+    cache_tags(window, 21, ["edited"])
+    qtbot.waitUntil(lambda: "edited" in dock.items and "new" not in dock.items)
+    dock.search.setText("OUT")
+    assert dock.summary.text() == "1"
+    dock.list.toggled.emit("outside", False)
+    assert all(i.isHidden() for i in search.view.numbers.values())
+    dock.scope.setCurrentText("Current View")
+    assert dock.counts == {"demo": 2, "blue": 1}
+    assert dock.summary.text() == "0"
+    assert dock.clear.isEnabled()
+    dock.scope.setCurrentText("On-Screen Torrents")
+    assert not dock.items
+    assert search.tags.included == {"outside"}
+    assert dock.search.text() == "OUT"
+    dock.clear.click()
+    qtbot.waitUntil(lambda: dock.counts == {"demo": 2, "blue": 1})
+    dock.scope.setCurrentText("All Tags")
+    dock.search.clear()
+    dock.list.toggled.emit("blue", True)
+    dock.list.toggled.emit("demo", False)
+    dock.search.setText("demo")
+    other = window.by_kind("Collages")
+    other.add_rows(grid_listing(window, [19]).rows, index_missing=False)
+    window.tabs.setCurrentWidget(other)
+    assert not dock.search.text()
+    assert not dock.clear.isEnabled()
+    dock.scope.setCurrentText("Current View")
+    assert dock.counts == {"outside": 1}
+    dock.list.toggled.emit("outside", True)
+    dock.list.toggled.emit("outside", False)
+    dock.search.setText("side")
+    window.tabs.setCurrentWidget(search)
+    assert dock.search.text() == "demo"
+    assert search.tags.included == {"demo"} and search.tags.excluded == {"blue"}
+    assert dock.items["blue"].text() == "blue (1)  (excluded)"
+    assert search.view.numbers[18].isHidden()
+    window.tabs.setCurrentWidget(other)
+    assert dock.search.text() == "side" and other.tags.exclusive == "outside"
+    dock.setFloating(True)
+    assert dock.isFloating()
+    dock.close()
+    assert dock.isHidden()
+    dock.toggleViewAction().trigger()
+    assert dock.isVisible()
+    dock.setFloating(False)
+    window.addDockWidget(Qt.LeftDockWidgetArea, dock)
+    assert window.dockWidgetArea(dock) == Qt.LeftDockWidgetArea
+    window.host.setCurrentText("https://other.invalid")
+    dock.scope.setCurrentText("All Tags")
+    qtbot.waitUntil(lambda: dock.counts == {"other": 1})
+
+
+def test_tag_scope_includes_deferred_notifications(window, qtbot):
+    dock = window.tags_dock
+    page = window.notifications
+    rows = grid_listing(window, range(100, 400)).rows
+    listing = tracker.Listing(
+        window.site(), [("First", rows[:200]), ("Second", rows[200:])], {}
+    )
+    cached = {row.number: (["common"], "", None) for row in rows}
+    cached[399] = (["common", "tail"], "", None)
+    page.render(listing, cached_details=cached)
+    window.tabs.setCurrentWidget(page)
+    dock.scope.setCurrentText("Current View")
+    assert page.view.count() == 128
+    assert dock.counts == {"common": 300, "tail": 1}
+    page.title_filter.setText("100")
+    page.view.numbers[100].setSelected(True)
+    assert dock.counts == {"common": 300, "tail": 1}
+    dock.scope.setCurrentText("On-Screen Torrents")
+    qtbot.waitUntil(lambda: dock.counts == {"common": 1})
+    dock.scope.setCurrentText("Current View")
+    page.collection.setCurrentIndex(2)
+    qtbot.waitUntil(lambda: dock.counts == {"common": 100, "tail": 1})
+    assert page.title_filter.text() == "100"
+    page.open_button.click()
+    group = window.tabs.currentWidget()
+    assert dock.page is group
+    assert dock.counts == {"common": 100, "tail": 1}
+    window.close_tab(group)
+    assert dock.page is not group
+    window.tabs.setCurrentWidget(page)
+    assert dock.page is page
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_on_screen_tags(window, qtbot, mode):
+    page = window.by_kind("Search")
+    dock = window.tags_dock
+    view = page.view
+    view.setFixedSize(460, 255)
+    page.layout_mode.setCurrentText(mode)
+    for n in range(30, 50):
+        cache_tags(window, n, ["shared", f"tile-{n}"])
+    page.add_rows(grid_listing(window, range(30, 50)).rows, index_missing=False)
+    window.tabs.setCurrentWidget(page)
+    bar = view.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 0 and not view.unchecked)
+    qtbot.waitUntil(lambda: "tile-49" in dock.items)
+    assert dock.counts["shared"] == 20
+    bar.setValue(bar.maximum())
+    assert dock.counts["shared"] == 20
+    dock.scope.setCurrentText("Current View")
+    bar.setValue(0)
+    assert dock.counts["shared"] == 20 and "demo" not in dock.items
+    dock.scope.setCurrentText("On-Screen Torrents")
+
+    def matches_viewport():
+        visible = [
+            n
+            for n, item in view.numbers.items()
+            if not item.isHidden()
+            and view.viewport().rect().intersects(view.visualItemRect(item))
+        ]
+        expected = {f"tile-{n}": 1 for n in visible}
+        if visible:
+            expected["shared"] = len(visible)
+        return dock.counts == expected
+
+    qtbot.waitUntil(matches_viewport)
+    assert "tile-30" in dock.items and "tile-49" not in dock.items
+    view.numbers[30].setSelected(True)
+    bar.setValue(view.visualItemRect(view.numbers[30]).bottom())
+    qtbot.waitUntil(matches_viewport)
+    assert "tile-30" in dock.items
+    bar.setValue(bar.value() + 1)
+    qtbot.waitUntil(matches_viewport)
+    assert "tile-30" not in dock.items
+    bar.setValue(bar.maximum())
+    qtbot.waitUntil(matches_viewport)
+    assert "tile-49" in dock.items and "tile-30" not in dock.items
+    bar.setValue(0)
+    page.sort_order.setCurrentText("Title Z–A")
+    qtbot.waitUntil(matches_viewport)
+    assert "tile-49" in dock.items
+    view.setFixedSize(650, 440)
+    qtbot.waitUntil(matches_viewport)
+    qtbot.waitUntil(lambda: dock.counts["shared"] > 4)
+    page.display_image((49, b"P6\n1 4\n255\n" + b"abc" * 4))
+    if mode == "Masonry":
+        qtbot.waitUntil(lambda: view.visualItemRect(view.numbers[49]).height() > 440)
+        qtbot.waitUntil(matches_viewport)
+    page.layout_mode.setCurrentText("Masonry" if mode == "Grid" else "Grid")
+    qtbot.waitUntil(matches_viewport)
+    page.title_filter.setText("35")
+    qtbot.waitUntil(lambda: dock.counts == {"shared": 1, "tile-35": 1})
+    cache_tags(window, 35, ["late"])
+    qtbot.waitUntil(lambda: dock.counts == {"late": 1})
+    page.title_filter.setText("absent")
+    qtbot.waitUntil(lambda: not dock.items)
+
+
 def test_shared_grid_tags(window, qtbot):
     cache_tags(window, 18, ["blue", "demo", "blue"])
     cache_tags(window, 19, ["blue"])
@@ -1633,9 +1812,10 @@ def test_shared_grid_tags(window, qtbot):
     search = window.by_kind("Search")
     page.render(grid_listing(window, [17, 18, 18, 19]))
     window.tabs.setCurrentWidget(page)
-    tags = page.tags
+    tags = window.tags_dock
+    tags.scope.setCurrentText("Current View")
     qtbot.waitUntil(lambda: len(page.tags.indexed) == 3)
-    assert tags.index == {"demo": {17, 18}, "blue": {18, 19}}
+    assert page.tags.index == {"demo": {17, 18}, "blue": {18, 19}}
     assert tags.items["blue"].text() == "blue (2)"
 
     def visible():
@@ -1696,7 +1876,7 @@ def test_shared_grid_tags(window, qtbot):
     tags.clear.click()
     click("demo")
     assert visible() == [17, 18, 20]
-    assert tags.items["demo"].text() == "demo (3)  (included)"
+    qtbot.waitUntil(lambda: tags.items["demo"].text() == "demo (3)  (included)")
 
     search.render(grid_listing(window, [19]))
     window.tabs.setCurrentWidget(search)
@@ -1712,7 +1892,7 @@ def test_shared_grid_tags(window, qtbot):
     assert visible() == [17, 18, 20]
     window.host.setCurrentText(SITE)
     assert not page.tags.index and not search.tags.index
-    assert not tags.included
+    assert not page.tags.included
 
 
 def test_notifications(window, qtbot, monkeypatch):

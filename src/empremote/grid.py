@@ -1,3 +1,4 @@
+from bisect import bisect_right
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import replace
@@ -38,7 +39,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSpinBox,
-    QSplitter,
     QStyle,
     QStyledItemDelegate,
     QVBoxLayout,
@@ -151,6 +151,7 @@ class Grid(QListWidget):
     cache_checked = Signal(list)
     cover_ready = Signal(int)
     selecting_all = Signal()
+    layout_changed = Signal()
 
     def __init__(self, window):
         super().__init__()
@@ -171,6 +172,7 @@ class Grid(QListWidget):
         self.pending = {}
         self.numbers = {}
         self.tracker_order = []
+        self.columns = []
 
     def set_layout(self, mode):
         self.covers.masonry = mode == "Masonry"
@@ -204,6 +206,7 @@ class Grid(QListWidget):
         self.covers.width = (width + gap) // columns - gap
         super().doItemsLayout()
         heights = [0] * columns
+        self.columns = [[] for _ in heights]
         for row in range(self.count()):
             if self.isRowHidden(row):
                 continue
@@ -211,11 +214,28 @@ class Grid(QListWidget):
             column = heights.index(min(heights))
             x = column * (self.covers.width + gap)
             self.setPositionForIndex(QPoint(x, heights[column]), index)
-            heights[column] += self.rectForIndex(index).height() + gap
+            bottom = heights[column] + self.rectForIndex(index).height()
+            self.columns[column].append((bottom, row))
+            heights[column] = bottom + gap
         self.resizeContents(width, max(0, max(heights) - gap))
         self.updateGeometries()
+        self.layout_changed.emit()
+
+    def visible_numbers(self):
+        # Each column is ordered by tile bottom, including in Masonry.
+        viewport = self.viewport().rect()
+        for column in self.columns:
+            first = bisect_right(column, (self.verticalOffset(), self.count()))
+            for i in range(first, len(column)):
+                item = self.item(column[i][1])
+                rect = self.visualItemRect(item)
+                if rect.top() > viewport.bottom():
+                    break
+                if not item.isHidden() and rect.intersects(viewport):
+                    yield item.data(Qt.UserRole).number
 
     def clear_rows(self):
+        self.columns.clear()
         if self.loader.isActive():
             self.loader.cancel_sequence()
         self.clear()
@@ -616,8 +636,10 @@ class TorrentGrid(Browser):
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self.show_item_menu)
         self.view.itemSelectionChanged.connect(self.selection)
-        self.tags = Tags()
+        self.tags = Tags(self)
         self.tags.changed.connect(self.filter_rows)
+        window.cache.tags_changed.connect(self.update_tags)
+        window.cache.tags_cleared.connect(self.clear_tags)
         self.title_filter = QLineEdit(
             placeholderText="Filter by torrent title…", clearButtonEnabled=True
         )
@@ -670,12 +692,7 @@ class TorrentGrid(Browser):
         filters.addWidget(self.sort_order)
         layout.addLayout(filters)
         layout.addWidget(self.view, 1)
-        splitter = QSplitter()
-        splitter.addWidget(results)
-        splitter.addWidget(self.tags)
-        splitter.setStretchFactor(0, 1)
-        splitter.setSizes([800, 265])
-        self.body.addWidget(splitter, 1)
+        self.body.addWidget(results, 1)
         self.footer = QHBoxLayout()
         self.body.addLayout(self.footer)
         self.open_torrent = button(
@@ -1225,6 +1242,22 @@ class TorrentGrid(Browser):
             and self.window.tabs.currentWidget() is self.window.torrents
         ):
             self.window.torrents.refresh()
+
+    def clear_tags(self):
+        self.tags.reset_index()
+        self.filter_rows()
+
+    def update_tags(self, site, number, names):
+        if number not in self.view.numbers and number not in self.deferred:
+            return
+        if site != self.window.site():
+            return
+        changed = self.tags.add_many([(number, names)])
+        if changed and self.tags.active_names():
+            if self.deferred:
+                self.filter_rows()
+            else:
+                self.filter_item(number)
 
     def apply_details(self, rows):
         self.tags.add_many((number, names) for number, names, cover, uploaded in rows)

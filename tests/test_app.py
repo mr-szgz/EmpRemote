@@ -118,7 +118,8 @@ def test_grid(qtbot, monkeypatch, tmp_path):
         b.text() for b in page.findChildren(QPushButton)
     }
     assert not page.findChildren(QTabWidget)
-    assert page.tags.findChildren(QLabel) == [page.tags.summary]
+    assert window.tags_dock.findChildren(QLabel) == [window.tags_dock.summary]
+    assert not page.isAncestorOf(window.tags_dock.list)
     assert page.count_label.text() == "2 bookmarks"
     assert not hasattr(page, "remove")
     assert [page.footer.itemAt(i).widget().text() for i in range(4)] == [

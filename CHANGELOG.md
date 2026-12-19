@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-19
+
+### Added
+
+- Added three tag scopes. All Tags shows the current tracker’s locally indexed tags. Current View includes every result before filtering. On-Screen Torrents follows fully and partially visible tiles as you browse.
+
+### Changed
+
+- Moved Tags into a dock below Torrent Details to give the grid more room. Move, float, or hide the dock and reopen it from View. Each grid keeps its own search and tag filters when you switch tabs.
+
 ## [0.28.0] - 2026-12-19
 
 ### Added

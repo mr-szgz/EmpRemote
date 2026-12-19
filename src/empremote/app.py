@@ -51,6 +51,7 @@ from .grid import Browser, TorrentGrid, button
 from .jobs import Job
 from .settings import SessionSettings, Settings
 from .status import Status
+from .tags import TagsDock
 from .torrents import DetailDock, Torrents, TorrentTab
 from .updates import UpdateDialog
 
@@ -69,6 +70,7 @@ class Collage(TorrentGrid):
         self.footer.insertWidget(4, self.index_button)
         self.index_button.clicked.connect(self.index_missing)
         self.index_job.finished.connect(self.update_index_button)
+        self.tags.indexed_changed.connect(self.update_index_button)
         self.update_count()
 
     def reset(self):
@@ -862,8 +864,12 @@ class Window(QMainWindow):
         self.tabs.addTab(self.torrents, "Torrents")
         self.details = DetailDock(self)
         self.addDockWidget(Qt.RightDockWidgetArea, self.details)
+        self.tags_dock = TagsDock(self)
+        self.splitDockWidget(self.details, self.tags_dock, Qt.Vertical)
         self.resizeDocks([self.details], [342], Qt.Horizontal)
+        self.resizeDocks([self.details, self.tags_dock], [560, 200], Qt.Vertical)
         view_menu.addAction(self.details.toggleViewAction())
+        view_menu.addAction(self.tags_dock.toggleViewAction())
         self.tray_action = view_menu.addAction("Minimize to Tray")
         self.tray_action.setCheckable(True)
         self.tray_action.setChecked(
@@ -1002,9 +1008,12 @@ class Window(QMainWindow):
             page.reset()
             page.title_filter.clear()
             page.tags.clear_filters()
-            page.tags.search.clear()
+            page.tags.query = ""
+        tab = self.tabs.currentWidget()
+        self.tags_dock.set_page(tab if isinstance(tab, TorrentGrid) else None)
 
     def change_site(self):
+        self.tags_dock.change_site()
         self.bookmark_ids = self.cache.site_bookmark_ids(urlsplit(self.site()).hostname)
         self.bookmarks_changed.emit()
         tab = self.tabs.currentWidget()
@@ -1102,6 +1111,7 @@ class Window(QMainWindow):
 
     def open_tab(self, index):
         tab = self.tabs.widget(index)
+        self.tags_dock.set_page(tab if isinstance(tab, TorrentGrid) else None)
         if tab is not self.torrents and self.torrents.model.snapshot is not None:
             self.torrents.model.clear()
         if tab in (self.torrents, self.preferences):
