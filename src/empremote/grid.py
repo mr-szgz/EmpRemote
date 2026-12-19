@@ -604,18 +604,24 @@ class TorrentGrid(Browser):
         self.add_rows(listing.rows)
 
     def add_rows(self, rows, *, prepend=False, offset=0, index_missing=True):
-        added = self.view.populate(rows, prepend=prepend, offset=offset)
-        self.update_fetch_button()
-        if not added:
-            return
-        self.window.cache.store_sources(self.window.site(), rows)
-        cached = self.window.cache.grid_details(self.window.site(), added)
-        self.apply_details(cached)
-        if index_missing:
-            self.queue_covers(added)
-            self.index_numbers.extend(n for n in added if n not in self.tags.indexed)
-        for number in added:
-            self.filter_item(number)
+        if self.window.startup:
+            self.window.startup.restore_rows(self, rows)
+            self.update_fetch_button()
+        else:
+            added = self.view.populate(rows, prepend=prepend, offset=offset)
+            self.update_fetch_button()
+            if not added:
+                return
+            self.window.cache.store_sources(self.window.site(), rows)
+            cached = self.window.cache.grid_details(self.window.site(), added)
+            self.apply_details(cached)
+            if index_missing:
+                self.queue_covers(added)
+                self.index_numbers.extend(
+                    n for n in added if n not in self.tags.indexed
+                )
+            for number in added:
+                self.filter_item(number)
         if self.sort_order.currentIndex():
             self.sort_rows()
         if self.index_numbers and self.isVisible():

@@ -52,14 +52,62 @@ def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
     assert cache.clear("torrent_sources", report=Mock())["torrent_sources"] == (0, 0)
     data = details.lookup(cache, SITE, 17, report=Mock())
     assert cache.history(SITE) == [(17, data.title, True, None, None, False, 1, 2)]
-    assert cache.source_ids(SITE) == {17}
+    assert cache.source_ids(SITE, [17]) == {17}
     cache.clear("torrent_files", report=Mock())
     assert cache.history(SITE) == []
-    assert cache.source_ids(SITE) == set()
+    assert cache.source_ids(SITE, [17]) == set()
     session.assert_not_called()
 
 
-def test_torrent_columns(window):
+def test_history_pages_follow_scroll(window, qtbot):
+    cache = window.cache
+    site = window.site()
+    cache.db.execute(
+        """
+        INSERT INTO torrent_sources
+        SELECT ?, i, i::VARCHAR, '{}' FROM range(1000, 2000) r(i)
+    """,
+        [site],
+    )
+    cache.db.execute(
+        """
+        INSERT INTO details
+        SELECT ?, i, json_object('title', i::VARCHAR, 'files', [], 'links', []), now()
+        FROM range(1000, 2000) r(i)
+    """,
+        [site],
+    )
+    tab = window.torrents
+    model = tab.model
+    assert model.rowCount() == 0
+    window.tabs.setCurrentWidget(tab)
+    tab.view.sortByColumn(0, Qt.AscendingOrder)
+    qtbot.waitUntil(lambda: 0 in model.pages)
+    assert model.rowCount() == 1001
+    assert list(model.pages) == [0]
+    assert model.index(0, 0).data() == 17
+    # Changes between page requests must not move rows in the open view.
+    cache.db.execute("DELETE FROM details WHERE site=? AND id=17", [site])
+    for page in (2, 4, 7, 0):
+        row = model.page_size * page
+        tab.view.scrollTo(model.index(row, 0), tab.view.ScrollHint.PositionAtTop)
+        qtbot.waitUntil(lambda page=page: page in model.pages)
+        assert len(model.pages) <= 3
+        if page == 7:
+            assert 0 not in model.pages
+            assert model.index(1000, 0).data() == 1999
+    assert model.index(0, 0).data() == 17
+    tab.view.sortByColumn(3, Qt.DescendingOrder)
+    qtbot.waitUntil(lambda: 0 in model.pages)
+    assert model.index(0, 0).data() == 1999
+    assert model.rowCount() == 1000
+    window.tabs.setCurrentWidget(window.status_page)
+    assert model.snapshot is None
+    assert not model.pages
+    assert not model.progress.isVisible()
+
+
+def test_torrent_columns(window, qtbot):
     site = window.site()
     cache = window.cache
     row = tracker.Torrent(
@@ -75,9 +123,12 @@ def test_torrent_columns(window):
     cache.store_sources(site, [row])
     window.tabs.setCurrentWidget(window.torrents)
     view = window.torrents.view
-    header = view.header()
+    header = view.horizontalHeader()
     assert header.sectionsMovable() and header.isFirstSectionMovable()
-    assert [view.headerItem().text(header.logicalIndex(i)) for i in range(8)] == [
+    assert [
+        view.model().headerData(header.logicalIndex(i), Qt.Horizontal, Qt.DisplayRole)
+        for i in range(8)
+    ] == [
         "ID",
         "Torrent",
         ".torrent",
@@ -89,18 +140,19 @@ def test_torrent_columns(window):
     ]
     header.moveSection(0, 2)
     header.resizeSection(5, 150)
-    view.sortItems(0, Qt.AscendingOrder)
+    view.sortByColumn(0, Qt.AscendingOrder)
 
     def values(index):
-        return [view.topLevelItem(index).text(i) for i in range(8)]
+        qtbot.waitUntil(lambda: 0 in view.model().pages)
+        return [str(view.model().index(index, i).data()) for i in range(8)]
 
     assert values(0) == ["3", "Other", "No", "No", "Yes", "No", "12", "0"]
     assert values(1) == ["17", "Demo", "Yes", "Unknown", "Unknown", "Yes", "1", "1"]
-    view.sortItems(6, Qt.AscendingOrder)
+    view.sortByColumn(6, Qt.AscendingOrder)
     assert values(0)[0] == "17"
-    view.sortItems(7, Qt.AscendingOrder)
+    view.sortByColumn(7, Qt.AscendingOrder)
     assert values(0)[0] == "3"
-    view.sortItems(2, Qt.DescendingOrder)
+    view.sortByColumn(2, Qt.DescendingOrder)
     window.torrents.refresh()
     assert values(0)[0] == "17"
     assert header.visualIndex(0) == 2
@@ -288,7 +340,8 @@ def test_list_preview_download_and_reuse(window, qtbot, monkeypatch):
     dock = window.details
     dock.hide()
     window.tabs.setCurrentWidget(window.torrents)
-    window.torrents.view.setCurrentItem(window.torrents.view.topLevelItem(0))
+    qtbot.waitUntil(lambda: 0 in window.torrents.model.pages)
+    window.torrents.view.setCurrentIndex(window.torrents.model.index(0, 0))
     qtbot.waitUntil(lambda: dock.data is not None)
     assert dock.preview_job is None
     assert window.cache.previews(dock.data.links) is None

@@ -668,11 +668,11 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
         layout, sort = grids[page.kind]
         page.layout_mode.setCurrentText(layout)
         page.sort_order.setCurrentText(sort)
-    header = first.torrents.view.header()
+    header = first.torrents.view.horizontalHeader()
     header.resizeSection(1, 333)
     header.resizeSection(5, 143)
     header.moveSection(header.visualIndex(4), 0)
-    first.torrents.view.sortItems(4, Qt.DescendingOrder)
+    first.torrents.view.sortByColumn(4, Qt.DescendingOrder)
     first.close()
     second = app.Window()
     qtbot.addWidget(second)
@@ -692,7 +692,7 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
         assert page.view.covers.masonry == (layout == "Masonry")
         assert page.sort_order.currentText() == sort
     second.tabs.setCurrentWidget(second.torrents)
-    restored = second.torrents.view.header()
+    restored = second.torrents.view.horizontalHeader()
     assert restored.sectionSize(1) == 333
     assert restored.sectionSize(5) == 143
     assert restored.visualIndex(4) == 0
@@ -755,7 +755,7 @@ def test_restart_with_cached_bookmarks(qtbot, monkeypatch, tmp_path):
     assert "3001" not in [tab.kind for tab in window.tab_widgets()]
     assert list(page.view.numbers) == list(range(1, 3001))
     assert len(page.tags.index["saved"]) == 3000
-    assert window.cache.source_ids(SITE) == set(range(1, 3001))
+    assert window.cache.source_ids(SITE, list(range(1, 3001))) == set(range(1, 3001))
     assert page.index_numbers == []
     window.show()
     window.tabs.setCurrentWidget(page)

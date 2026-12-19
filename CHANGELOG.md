@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added progress dialogs with step names and counters for slow startup and torrent history loads.
+
+### Changed
+
+- Loaded torrent history in pages of 128 rows and kept up to three pages in memory while scrolling.
+- Moved database reads off the main thread during startup and restored bookmarks and notifications in batches.
+
 ## [0.16.1] - 2026-12-18
 
 ### Fixed

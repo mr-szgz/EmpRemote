@@ -1,8 +1,17 @@
-from collections import Counter
+from collections import Counter, OrderedDict
 from functools import partial
 from pathlib import PurePosixPath
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QSize, Qt, QTimer
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QBuffer,
+    QEvent,
+    QIODevice,
+    QModelIndex,
+    QSize,
+    Qt,
+    QTimer,
+)
 from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -11,10 +20,12 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QProgressDialog,
     QPushButton,
     QSizePolicy,
     QSplitter,
     QStyle,
+    QTableView,
     QTextBrowser,
     QToolTip,
     QTreeWidget,
@@ -23,10 +34,149 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .details import lookup, torrent_id
+from .cache import HistorySnapshot
+from .details import STATUS_LABELS, lookup, torrent_id
 from .gallery import Gallery, scan_links
 from .images import image
 from .jobs import Job
+
+
+class HistoryModel(QAbstractTableModel):
+    columns = ("ID", "Torrent", ".torrent", "Grab", "Snatch", "Image", "Files", "Links")
+    page_size = 128
+
+    def __init__(self, tab):
+        super().__init__(tab)
+        self.tab = tab
+        self.pages = OrderedDict()
+        self.pending = OrderedDict()
+        self.count = 0
+        self.snapshot = None
+        self.generation = 0
+        self.column = -1
+        self.descending = False
+        self.future = None
+        self.timer = QTimer(self, interval=20)
+        self.timer.timeout.connect(self.poll)
+        self.progress = QProgressDialog("", "", 0, 2, tab)
+        self.progress.setCancelButton(None)
+        self.progress.setWindowTitle("Loading torrents")
+        self.progress.setMinimumDuration(500)
+
+    def rowCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else self.count
+
+    def columnCount(self, parent=None):
+        return len(self.columns)
+
+    def headerData(self, section, orientation, role):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.columns[section]
+
+    def data(self, index, role):
+        if role not in (Qt.DisplayRole, Qt.UserRole) or not index.isValid():
+            return
+        page, position = divmod(index.row(), self.page_size)
+        if page not in self.pages:
+            self.request(page)
+            return
+        self.pages.move_to_end(page)
+        row = self.pages[page][position]
+        if role == Qt.UserRole:
+            return row[0]
+        column = index.column()
+        return STATUS_LABELS[row[column]] if 2 <= column <= 5 else row[column]
+
+    def sort(self, column, order):
+        self.column = column
+        self.descending = order == Qt.DescendingOrder
+        if self.snapshot is not None:
+            self.tab.view.clearSelection()
+            self.refresh(self.snapshot.site)
+
+    def clear(self):
+        self.beginResetModel()
+        if self.snapshot is not None:
+            self.tab.window.cache_pool.submit(self.snapshot.cursor.close)
+        self.generation += 1
+        self.snapshot = None
+        self.count = 0
+        self.pages.clear()
+        self.pending.clear()
+        self.progress.reset()
+        self.endResetModel()
+
+    def refresh(self, site):
+        self.clear()
+        self.snapshot = HistorySnapshot(self.tab.window.cache.db.cursor(), site)
+        self.progress.setLabelText("Counting torrents (1 of 2)")
+        self.progress.setValue(0)
+        self.request(-1)
+
+    def request(self, page):
+        key = (self.generation, page)
+        if self.future is not None and key == self.active:
+            return
+        self.pending[key] = None
+        if len(self.pending) > 3:
+            self.pending.popitem(last=False)
+        if self.future is None:
+            self.submit_request()
+
+    def submit_request(self):
+        self.active, _ = self.pending.popitem()
+        _, page = self.active
+        window = self.tab.window
+        if page == -1:
+            operation = self.snapshot.count
+        else:
+            operation = partial(
+                self.snapshot.page,
+                offset=page * self.page_size,
+                limit=self.page_size,
+                column=self.column,
+                descending=self.descending,
+            )
+            if self.pages:
+                first = page * self.page_size + 1
+                last = min(first + self.page_size - 1, self.count)
+                self.progress.setLabelText(
+                    f"Loading torrents {first:,} to {last:,} of {self.count:,}"
+                )
+                self.progress.setValue(0)
+        self.future = window.cache_pool.submit(operation)
+        self.timer.start()
+
+    def poll(self):
+        if not self.future.done():
+            return
+        self.timer.stop()
+        result = self.future.result()
+        generation, page = self.active
+        if generation == self.generation:
+            if page == -1 and result:
+                self.progress.setLabelText(
+                    f"Loading first {min(result, self.page_size):,} of {result:,} torrents (2 of 2)"
+                )
+                self.progress.setValue(1)
+                self.beginInsertRows(QModelIndex(), 0, result - 1)
+                self.count = result
+                self.endInsertRows()
+                self.request(0)
+            elif page == -1:
+                self.progress.reset()
+            else:
+                self.progress.reset()
+                self.pages[page] = result
+                if len(self.pages) > 3:
+                    self.pages.popitem(last=False)
+                start = page * self.page_size
+                self.dataChanged.emit(
+                    self.index(start, 0), self.index(start + len(result) - 1, 7)
+                )
+        self.future = None
+        if self.pending:
+            self.submit_request()
 
 
 class Torrents(QWidget):
@@ -44,11 +194,15 @@ class Torrents(QWidget):
         button.clicked.connect(self.open)
         self.query.returnPressed.connect(self.open)
         row.addWidget(button)
-        self.view = QTreeWidget(rootIsDecorated=False, alternatingRowColors=True)
-        self.view.setHeaderLabels(
-            ["ID", "Torrent", ".torrent", "Grab", "Snatch", "Image", "Files", "Links"]
-        )
-        header = self.view.header()
+        self.view = QTableView(alternatingRowColors=True)
+        self.view.verticalHeader().hide()
+        self.view.setShowGrid(False)
+        self.view.setSelectionBehavior(QTableView.SelectRows)
+        self.view.setSelectionMode(QTableView.SingleSelection)
+        self.view.setEditTriggers(QTableView.NoEditTriggers)
+        self.model = HistoryModel(self)
+        self.view.setModel(self.model)
+        header = self.view.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setSectionsMovable(True)
@@ -61,31 +215,26 @@ class Torrents(QWidget):
             header.moveSection(6, 3)
             header.moveSection(7, 4)
         self.view.setSortingEnabled(True)
-        self.view.itemSelectionChanged.connect(window.selection_changed)
-        self.view.itemDoubleClicked.connect(
-            lambda item, col: window.open_torrent(item.data(0, Qt.UserRole))
-        )
+        self.view.selectionModel().selectionChanged.connect(window.selection_changed)
+        self.model.dataChanged.connect(self.loaded)
+        self.view.doubleClicked.connect(self.open_row)
         layout.addWidget(self.view)
 
     def open(self):
         self.window.open_torrent(torrent_id(self.query.text()))
         self.query.clear()
 
+    def loaded(self, first, last):
+        if first.row() <= self.view.currentIndex().row() <= last.row():
+            self.window.selection_changed()
+
+    def open_row(self, index):
+        number = index.data(Qt.UserRole)
+        if number is not None:
+            self.window.open_torrent(number)
+
     def refresh(self):
-        self.view.setSortingEnabled(False)
-        self.view.clear()
-        labels = {True: "Yes", False: "No", None: "Unknown"}
-        for number, title, *flags, files, links in self.window.cache.history(
-            self.window.site()
-        ):
-            item = QTreeWidgetItem(
-                self.view, ["", title, *(labels[flag] for flag in flags)]
-            )
-            item.setData(0, Qt.DisplayRole, number)
-            item.setData(0, Qt.UserRole, number)
-            item.setData(6, Qt.DisplayRole, files)
-            item.setData(7, Qt.DisplayRole, links)
-        self.view.setSortingEnabled(True)
+        self.model.refresh(self.window.site())
 
 
 class TorrentTab(QWidget):

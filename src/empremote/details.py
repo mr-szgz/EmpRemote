@@ -9,6 +9,8 @@ import libtorrent as lt
 from .jobs import stop_requested
 from .tracker import torrent_bytes
 
+STATUS_LABELS = {True: "Yes", False: "No", None: "Unknown"}
+
 
 def torrent_id(value):
     text = str(value).strip()

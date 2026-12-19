@@ -44,10 +44,16 @@ CACHES = {
 class Cache(QObject):
     sources_changed = Signal()
 
-    def __init__(self, path, minutes=60):
+    def __init__(self, path, minutes=60, *, startup=None):
         super().__init__()
         self.write_lock = Lock()
         self.minutes = minutes
+        if startup:
+            startup.run(self.open_database, path)
+        else:
+            self.open_database(path)
+
+    def open_database(self, path):
         self.db = duckdb.connect(str(path))
         if path == ":memory:":
             self.db.execute("SET temp_directory = ''")
@@ -100,6 +106,7 @@ class Cache(QObject):
                         'snatched', coalesce(json_extract(excluded.payload, '$.snatched')::BOOLEAN,
                                              json_extract(torrent_sources.payload, '$.snatched')::BOOLEAN)
                     ))
+                WHERE torrent_sources.payload IS DISTINCT FROM excluded.payload
             """,
                 [
                     site,
@@ -132,12 +139,13 @@ class Cache(QObject):
                 {"site": site, "blank": NO_ARTWORK},
             ).fetchall()
 
-    def source_ids(self, site):
+    def source_ids(self, site, numbers):
         with self.db.cursor() as db:
             return {
                 row[0]
                 for row in db.execute(
-                    "SELECT id FROM torrent_sources WHERE site=?", [site]
+                    "SELECT id FROM torrent_sources WHERE site=? AND id IN (SELECT unnest(?))",
+                    [site, numbers],
                 ).fetchall()
             }
 
@@ -363,26 +371,8 @@ class Cache(QObject):
             )
 
     def history(self, site):
-        with self.db.cursor() as db:
-            return db.execute(
-                """
-                SELECT d.id, json_extract_string(d.payload, '$.title'),
-                       f.source IS NOT NULL,
-                       json_extract(s.payload, '$.grabbed')::BOOLEAN,
-                       json_extract(s.payload, '$.snatched')::BOOLEAN,
-                       t.source IS NOT NULL,
-                       json_array_length(d.payload, '$.files'),
-                       json_array_length(d.payload, '$.links')
-                FROM details d JOIN torrent_sources s USING(site,id)
-                LEFT JOIN torrent_files f ON f.source=s.source
-                LEFT JOIN thumbnails t ON t.source=sha256(coalesce(
-                    nullif(nullif(json_extract_string(s.payload, '$.cover'), ''), $blank),
-                    nullif(nullif(json_extract_string(d.payload, '$.cover'), ''), $blank)
-                ))
-                WHERE d.site=$site ORDER BY d.fetched DESC
-                """,
-                {"site": site, "blank": NO_ARTWORK},
-            ).fetchall()
+        with self.db.cursor() as cursor:
+            return HistorySnapshot(cursor, site).page()
 
     def store_previews(self, links, urls):
         with self.write_lock, self.db.cursor() as db:
@@ -443,3 +433,70 @@ class Cache(QObject):
         if table in (None, "torrent_sources", "torrent_files", "details", "thumbnails"):
             self.sources_changed.emit()
         return self.measure(report=report)
+
+
+class HistorySnapshot:
+    """Keep offsets stable while background indexing changes the sort order."""
+
+    def __init__(self, cursor, site):
+        self.cursor = cursor
+        self.site = site
+
+    def count(self):
+        self.cursor.begin()
+        return self.cursor.execute(
+            "SELECT count(*) FROM details JOIN torrent_sources USING(site,id) WHERE site=?",
+            [self.site],
+        ).fetchone()[0]
+
+    def page(self, *, offset=0, limit=128, column=-1, descending=False):
+        # Page narrow keys first so the usual newest-first and ID sorts
+        # only parse JSON and check artwork for the requested rows.
+        direction = "DESC" if descending else "ASC"
+        order = "d.fetched DESC, d.id DESC"
+        if column == 0:
+            order = f"d.id {direction}"
+        elif column > 0:
+            field = (
+                "id",
+                "title",
+                "downloaded",
+                "grabbed",
+                "snatched",
+                "image",
+                "files",
+                "links",
+            )[column]
+            if column in (3, 4):
+                field = f"coalesce({field}::INT * 2, 1)"
+            order = f"{field} {direction}, d.id DESC"
+        page = "LIMIT $limit OFFSET $offset"
+        keys = ""
+        if column <= 0:
+            keys = f"""
+                JOIN (
+                    SELECT d.site, d.id FROM details d JOIN torrent_sources s USING(site,id)
+                    WHERE d.site=$site ORDER BY {order} {page}
+                ) page_ids USING(site,id)
+            """
+            page = ""
+        return self.cursor.execute(
+            f"""
+            SELECT d.id, json_extract_string(d.payload, '$.title') AS title,
+                   f.source IS NOT NULL AS downloaded,
+                   json_extract(s.payload, '$.grabbed')::BOOLEAN AS grabbed,
+                   json_extract(s.payload, '$.snatched')::BOOLEAN AS snatched,
+                   t.source IS NOT NULL AS image,
+                   json_array_length(d.payload, '$.files') AS files,
+                   json_array_length(d.payload, '$.links') AS links
+            FROM details d JOIN torrent_sources s USING(site,id)
+            {keys}
+            LEFT JOIN torrent_files f ON f.source=s.source
+            LEFT JOIN thumbnails t ON t.source=sha256(coalesce(
+                nullif(nullif(json_extract_string(s.payload, '$.cover'), ''), $blank),
+                nullif(nullif(json_extract_string(d.payload, '$.cover'), ''), $blank)
+            ))
+            WHERE d.site=$site ORDER BY {order} {page}
+            """,
+            {"site": self.site, "blank": NO_ARTWORK, "limit": limit, "offset": offset},
+        ).fetchall()

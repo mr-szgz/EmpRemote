@@ -1,11 +1,12 @@
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import distribution, version
 
 import qt_themes
-from PySide6.QtCore import QEvent, QLockFile, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QLockFile, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QStyle,
     QSystemTrayIcon,
@@ -224,7 +226,10 @@ class Notifications(NotificationActions, Collages):
         self.pages_job.finished.connect(self.scan_finished)
 
     def restore(self):
-        listing = tracker.cached_notifications(self.window.site(), self.window.cache)
+        read = partial(
+            tracker.cached_notifications, self.window.site(), self.window.cache
+        )
+        listing = self.window.startup.run(read) if self.window.startup else read()
         if listing.rows:
             self.render(listing)
             self.window.activity.write(
@@ -403,7 +408,8 @@ class Bookmarks(TorrentGrid):
         self.update_count()
 
     def restore(self):
-        result = tracker.cached_bookmarks(self.window.site(), self.window.cache)
+        read = partial(tracker.cached_bookmarks, self.window.site(), self.window.cache)
+        result = self.window.startup.run(read) if self.window.startup else read()
         if result.rows:
             self.listing = result
             self.add_rows(result.rows, index_missing=False)
@@ -526,6 +532,60 @@ class Bookmarks(TorrentGrid):
         )
 
 
+class StartupProgress(QProgressDialog):
+    ready = Signal()
+
+    def __init__(self, window):
+        super().__init__("", "", 0, 500, window)
+        self.setWindowTitle("Starting EmpRemote")
+        self.setCancelButton(None)
+        self.setMinimumDuration(500)
+        self.setAutoReset(False)
+        self.pool = window.cache_pool
+        self.loop = QEventLoop(self)
+        self.ready.connect(self.loop.quit, Qt.QueuedConnection)
+
+    def step(self, number, message, percent=0):
+        self.setLabelText(f"Step {number} of 5 - {message}")
+        self.setValue((number - 1) * 100 + percent)
+        QApplication.processEvents()
+
+    def run(self, operation, *args):
+        future = self.pool.submit(operation, *args)
+        future.add_done_callback(lambda _: self.ready.emit())
+        self.loop.exec()
+        return future.result()
+
+    def restore_rows(self, grid, rows):
+        site = grid.window.site()
+        cache = grid.window.cache
+        step = 2 if isinstance(grid, Bookmarks) else 3
+
+        def load_batch(batch, numbers):
+            cache.store_sources(site, batch)
+            return cache.grid_details(site, numbers)
+
+        total = len(rows)
+        for start in range(0, total, 256):
+            batch = rows[start : start + 256]
+            added = grid.view.populate(batch)
+            if added:
+                grid.apply_details(self.run(load_batch, batch, added))
+                for number in added:
+                    grid.filter_item(number)
+            done = start + len(batch)
+            self.step(
+                step,
+                f"Restored {done:,} of {total:,} {grid.kind.lower()}",
+                done * 100 // total,
+            )
+
+    def finish(self):
+        self.setValue(self.maximum())
+        self.reset()
+        self.deleteLater()
+
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -553,9 +613,14 @@ class Window(QMainWindow):
         view_menu = self.menuBar().addMenu("View")
         view_menu.addAction(self.activity.toggleViewAction())
         self.activity.write(f"EmpRemote {version('empremote')} started")
+        self.cache_pool = ThreadPoolExecutor(max_workers=1)
+        self.destroyed.connect(partial(self.cache_pool.shutdown, wait=False))
+        self.startup = StartupProgress(self)
+        self.startup.step(1, "Opening DuckDB cache")
         self.cache = Cache(
             ":memory:" if NO_PROFILE else cache_path(),
             self.settings.value("cacheMinutes", 60, type=int),
+            startup=self.startup,
         )
         self.activity.write("Opened DuckDB cache")
         themes = self.menuBar().addMenu("Theme")
@@ -635,16 +700,28 @@ class Window(QMainWindow):
             self.pages[2].field.setCurrentIndex(
                 self.settings.value("searchMode", type=int)
             )
+        self.startup.step(2, "Reading bookmarks")
         self.pages[0].restore()
+        self.startup.step(3, "Reading notifications")
         self.notifications.restore()
+        self.startup.step(4, "Checking saved torrent tabs")
         if self.settings.contains("tabOrder"):
-            available = self.cache.source_ids(self.site())
+            saved = self.settings.value("tabOrder", type=list)
+            numbers = [int(kind) for kind in saved if kind.isdecimal()]
+            available = (
+                self.startup.run(self.cache.source_ids, self.site(), numbers)
+                if numbers
+                else set()
+            )
             order = [
-                kind
-                for kind in self.settings.value("tabOrder", type=list)
-                if not kind.isdecimal() or int(kind) in available
+                kind for kind in saved if not kind.isdecimal() or int(kind) in available
             ]
             for index, kind in enumerate(order):
+                self.startup.step(
+                    5,
+                    f"Restoring tab {index + 1} of {len(order)}",
+                    index * 100 // len(order),
+                )
                 if kind == "Settings":
                     self.add_closable(self.preferences, kind)
                 if kind.isdecimal():
@@ -654,6 +731,8 @@ class Window(QMainWindow):
             if active in order:
                 self.tabs.setCurrentWidget(self.by_kind(active))
             self.details.content.restoreState(self.settings.value("detailsLayout"))
+        self.startup.finish()
+        self.startup = None
         self.tabs.currentChanged.connect(self.open_tab)
         self.open_tab(self.tabs.currentIndex())
         self.background_images.refresh()
@@ -692,6 +771,7 @@ class Window(QMainWindow):
         if not self.preferences.can_close():
             event.ignore()
             return
+        self.torrents.model.clear()
         self.tray.hide()
         if NO_PROFILE:
             super().closeEvent(event)
@@ -716,7 +796,7 @@ class Window(QMainWindow):
         )
         self.settings.setValue("detailsLayout", self.details.content.saveState())
         self.settings.setValue(
-            "torrentsHeader", self.torrents.view.header().saveState()
+            "torrentsHeader", self.torrents.view.horizontalHeader().saveState()
         )
         self.settings.setValue("site", self.host.currentText().strip().rstrip("/"))
         self.settings.sync()
@@ -728,7 +808,7 @@ class Window(QMainWindow):
 
     def reset(self):
         self.details.select(None)
-        self.torrents.view.clear()
+        self.torrents.model.clear()
         self.tabs.blockSignals(True)
         for tab in self.tab_widgets():
             if isinstance(tab, TorrentTab) or tab.kind == "Collage":
@@ -801,18 +881,20 @@ class Window(QMainWindow):
         number = None
         if isinstance(tab, TorrentTab):
             number = tab.number
-        elif isinstance(tab, (Browser, Torrents)):
+        elif isinstance(tab, Browser):
             item = tab.view.currentItem()
             if item and item.isSelected():
-                number = (
-                    tab.item_id(item)
-                    if isinstance(tab, Browser)
-                    else item.data(0, Qt.UserRole)
-                )
+                number = tab.item_id(item)
+        elif isinstance(tab, Torrents):
+            index = tab.view.currentIndex()
+            if tab.view.selectionModel().isSelected(index):
+                number = index.data(Qt.UserRole)
         self.details.select(number)
 
     def open_tab(self, index):
         tab = self.tabs.widget(index)
+        if tab is not self.torrents and self.torrents.model.snapshot is not None:
+            self.torrents.model.clear()
         if tab in (self.torrents, self.preferences):
             tab.refresh()
         if isinstance(tab, Collage):
