@@ -1,8 +1,9 @@
 import json
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
-from threading import Lock
+from threading import Condition, Lock
 from urllib.parse import urljoin
 
 import duckdb
@@ -72,6 +73,10 @@ class Cache(QObject):
         startup=None,
     ):
         super().__init__()
+        self.path = Path(path)
+        self.admission = Lock()
+        self.idle = Condition()
+        self.users = 0
         self.write_lock = Lock()
         self.torrent_lock = Lock()
         self.torrent_storage = torrent_storage
@@ -84,6 +89,28 @@ class Cache(QObject):
             startup.run(self.open_database, path)
         else:
             self.open_database(path)
+
+    @contextmanager
+    def cursor(self):
+        # Count live cursors without serializing normal DuckDB operations.
+        with self.admission, self.idle:
+            self.users += 1
+        with ExitStack() as scope:
+            scope.callback(self.release_cursor)
+            with self.db.cursor() as db:
+                yield db
+
+    def release_cursor(self):
+        with self.idle:
+            self.users -= 1
+            self.idle.notify_all()
+
+    @contextmanager
+    def exclusive(self):
+        with self.admission:
+            with self.idle:
+                self.idle.wait_for(lambda: self.users == 0)
+            yield
 
     def open_database(self, path):
         # The no-profile cache lives entirely in memory and cannot spill to disk.
@@ -156,7 +183,7 @@ class Cache(QObject):
             """)
 
     def set_memory_limit(self, gib):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute("SET memory_limit = ?", [f"{gib}GiB"])
         self.memory_gib = gib
 
@@ -164,7 +191,7 @@ class Cache(QObject):
         sources = {row.number: row for row in rows if row.download}
         if not sources:
             return
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute(
                 """
                 INSERT INTO torrent_sources
@@ -207,7 +234,7 @@ class Cache(QObject):
         self.posters_changed.emit(site, list(sources))
 
     def missing_covers(self, site, *, report):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return db.execute(
                 """
                 WITH covers AS (
@@ -228,7 +255,7 @@ class Cache(QObject):
             ).fetchall()
 
     def source_ids(self, site, numbers):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return {
                 row[0]
                 for row in db.execute(
@@ -238,7 +265,7 @@ class Cache(QObject):
             }
 
     def mark_grabbed(self, site, number):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute(
                 """
                 UPDATE torrent_sources SET payload = json_merge_patch(
@@ -250,7 +277,7 @@ class Cache(QObject):
         self.statuses_changed.emit(site, {number: (None, True)})
 
     def source_statuses(self, site, numbers):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return db.execute(
                 """
                 SELECT id, json_extract(payload, '$.snatched')::BOOLEAN,
@@ -261,7 +288,7 @@ class Cache(QObject):
             ).fetchall()
 
     def torrent_source(self, site, number):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             row = db.execute(
                 "SELECT source,payload FROM torrent_sources WHERE site=? AND id=?",
                 [site, number],
@@ -272,7 +299,7 @@ class Cache(QObject):
         return source, Torrent(**json.loads(payload)) if payload is not None else None
 
     def detail_source(self, site, number):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             row = db.execute(
                 """
                 SELECT s.source, s.payload, m.listing_key, d.payload
@@ -291,7 +318,7 @@ class Cache(QObject):
             return source, item, current, parsed if saved == current else None
 
     def thumbnail(self, url):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             row = db.execute(
                 "SELECT data FROM thumbnails WHERE source=?", [key(url)]
             ).fetchone()
@@ -300,7 +327,7 @@ class Cache(QObject):
 
     def thumbnails(self, urls):
         sources = {key(url): url for url in urls}
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return {
                 sources[source]: data
                 for source, data in db.execute(
@@ -310,7 +337,7 @@ class Cache(QObject):
             }
 
     def store_thumbnail(self, url, data):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute(
                 "INSERT OR REPLACE INTO thumbnails VALUES (?,?)", [key(url), data]
             )
@@ -321,7 +348,7 @@ class Cache(QObject):
         return self.torrent_folder / f"{key(source)}.torrent"
 
     def torrent_by_key(self, source):
-        with self.torrent_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.torrent_lock:
             row = db.execute(
                 "SELECT storage, coalesce(encoded,data), digest FROM torrent_files WHERE source=?",
                 [source],
@@ -359,7 +386,7 @@ class Cache(QObject):
 
     def store_torrent_by_key(self, source, data):
         mode = self.torrent_storage
-        with self.torrent_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.torrent_lock:
             previous = db.execute(
                 "SELECT storage FROM torrent_files WHERE source=?", [source]
             ).fetchone()
@@ -369,7 +396,7 @@ class Cache(QObject):
         self.torrent_files_changed.emit()
 
     def discard_torrent(self, source):
-        with self.torrent_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.torrent_lock:
             previous = db.execute(
                 "DELETE FROM torrent_files WHERE source=? RETURNING storage", [source]
             ).fetchone()
@@ -378,7 +405,7 @@ class Cache(QObject):
         self.torrent_files_changed.emit()
 
     def migration_needed(self):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return db.execute(
                 "SELECT EXISTS (SELECT 1 FROM torrent_files WHERE storage<>?)",
                 [self.torrent_storage],
@@ -386,7 +413,7 @@ class Cache(QObject):
 
     def migrate_torrents(self, *, report):
         mode = self.torrent_storage
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             sources = db.execute(
                 "SELECT source FROM torrent_files WHERE storage<>?", [mode]
             ).fetchall()
@@ -422,7 +449,7 @@ class Cache(QObject):
 
     def store_notifications(self, listing):
         rows = [(name, row) for name, group in listing.rows for row in group]
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.begin()
             db.execute(
                 "DELETE FROM notifications WHERE split_part(account,'/',1)=?",
@@ -445,7 +472,7 @@ class Cache(QObject):
             db.commit()
 
     def notification_rows(self, host):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             rows = db.execute(
                 """
                 SELECT account, filter_name, payload, clear_link FROM notifications
@@ -463,14 +490,14 @@ class Cache(QObject):
         return account, list(groups.items()), links
 
     def remove_notification(self, account, link):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute(
                 "DELETE FROM notifications WHERE account=? AND clear_link=?",
                 [account, link],
             )
 
     def site_bookmark_ids(self, host):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return {
                 number
                 for (number,) in db.execute(
@@ -485,7 +512,7 @@ class Cache(QObject):
             }
 
     def bookmark_rows(self, host):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             rows = db.execute(
                 """
                 SELECT t.title,t.size,t.seeds,t.peers,b.download,b.cover,b.id,t.uploaded,
@@ -500,7 +527,7 @@ class Cache(QObject):
         return [Torrent(*row) for row in rows]
 
     def tag_counts(self, site):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             rows = db.execute(
                 """
                 SELECT tag, count(*) FROM (
@@ -513,7 +540,7 @@ class Cache(QObject):
             return dict(rows)
 
     def grid_details(self, site, numbers):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return db.execute(
                 """
                 SELECT id, tags, nullif(cover, ?), uploaded
@@ -523,7 +550,7 @@ class Cache(QObject):
             ).fetchall()
 
     def bookmark_ids(self, account):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             return {
                 row[0]
                 for row in db.execute(
@@ -533,14 +560,14 @@ class Cache(QObject):
             }
 
     def remove_bookmarks(self, account, items):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute(
                 "DELETE FROM bookmarks WHERE account=? AND id IN (SELECT unnest(?))",
                 [account, [item.number for item in items]],
             )
 
     def store_bookmarks(self, account, rows, *, removed=(), statuses=None):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.begin()
             if removed:
                 db.execute(
@@ -608,7 +635,7 @@ class Cache(QObject):
 
     def store_details(self, site, number, data, *, listing=None, digest=None):
         properties = data.get("properties", {})
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.begin()
             db.execute(
                 "INSERT OR REPLACE INTO details VALUES (?,?,?,now())",
@@ -632,18 +659,18 @@ class Cache(QObject):
         self.posters_changed.emit(site, [number])
 
     def history(self, site):
-        with self.db.cursor() as cursor:
+        with self.cursor() as cursor:
             return HistorySnapshot(cursor, site).page()
 
     def store_previews(self, links, urls):
-        with self.write_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock:
             db.execute(
                 "INSERT OR REPLACE INTO previews VALUES (?,?,now())",
                 [key(json.dumps(links)), urls],
             )
 
     def linked_metadata(self, site, numbers):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             rows = db.execute(
                 """
                 SELECT id, json_extract_string(payload, '$.cover'),
@@ -656,7 +683,7 @@ class Cache(QObject):
             return {number: (cover, links) for number, cover, links in rows}
 
     def cached_images(self, urls):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             rows = db.execute(
                 "SELECT url FROM (SELECT unnest(?) AS url) JOIN thumbnails ON source=sha256(url)",
                 [urls],
@@ -664,7 +691,7 @@ class Cache(QObject):
             return {url for (url,) in rows}
 
     def previews(self, links):
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             row = db.execute(
                 "SELECT urls FROM previews WHERE source=? AND fetched>now()-? * INTERVAL '1 minute'",
                 [key(json.dumps(links)), self.minutes],
@@ -674,7 +701,7 @@ class Cache(QObject):
 
     def measure(self, *, report):
         stats = {}
-        with self.db.cursor() as db:
+        with self.cursor() as db:
             for index, (table, (label, expression)) in enumerate(CACHES.items(), 1):
                 if stop_requested():
                     return
@@ -691,7 +718,7 @@ class Cache(QObject):
 
     def clear(self, table, *, report):
         tables = list(CACHES) if table is None else [table]
-        with self.write_lock, self.torrent_lock, self.db.cursor() as db:
+        with self.cursor() as db, self.write_lock, self.torrent_lock:
             db.begin()
             if "torrent_files" in tables:
                 files = db.execute(

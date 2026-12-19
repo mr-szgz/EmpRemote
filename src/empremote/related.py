@@ -33,7 +33,7 @@ def similar(a, b):
 
 
 def poster_ids(cache, site):
-    with cache.db.cursor() as db:
+    with cache.cursor() as db:
         return {
             n
             for (n,) in db.execute(
@@ -44,7 +44,7 @@ def poster_ids(cache, site):
 
 
 def read_posters(cache, site, numbers):
-    with cache.db.cursor() as db:
+    with cache.cursor() as db:
         rows = db.execute(
             """
             SELECT s.id, coalesce(p.url, d.cover),

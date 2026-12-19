@@ -1,4 +1,5 @@
 from collections import Counter, OrderedDict
+from contextlib import ExitStack
 from functools import partial
 from pathlib import PurePosixPath
 
@@ -110,7 +111,7 @@ class HistoryModel(QAbstractTableModel):
     def clear(self):
         self.beginResetModel()
         if self.snapshot is not None:
-            self.tab.window.cache_pool.submit(self.snapshot.cursor.close)
+            self.tab.window.cache_pool.submit(self.scope.close)
         self.generation += 1
         self.snapshot = None
         self.count = 0
@@ -121,7 +122,9 @@ class HistoryModel(QAbstractTableModel):
 
     def refresh(self, site):
         self.clear()
-        self.snapshot = HistorySnapshot(self.tab.window.cache.db.cursor(), site)
+        self.scope = ExitStack()
+        cursor = self.scope.enter_context(self.tab.window.cache.cursor())
+        self.snapshot = HistorySnapshot(cursor, site)
         self.message.setText("Counting torrents (1 of 2)")
         self.delay.start()
         self.request(-1)

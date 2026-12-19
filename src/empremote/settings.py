@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -23,6 +24,8 @@ from . import NO_PROFILE
 from .cache import CACHES
 from .images import IMAGE_PRESETS
 from .jobs import Job
+from .maintenance import inspect_disk
+from .maintenance_ui import Maintenance
 from .storage import STORAGE
 
 
@@ -42,7 +45,13 @@ class Settings(QWidget):
         self.hide()
         self.host = window
         self.cache = window.cache
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea(widgetResizable=True)
+        self.scroll = scroll
+        self.form_widget = QWidget()
+        scroll.setWidget(self.form_widget)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(self.form_widget)
         workers = QFormLayout()
         self.default_downloads = "" if NO_PROFILE else str(user_downloads_path())
         self.downloads_folder = window.settings.value(
@@ -151,8 +160,13 @@ class Settings(QWidget):
         self.job = Job(self.table, window.activity)
         self.cache.torrent_files_changed.connect(self.update_migration)
         self.job.finished.connect(self.update_migration)
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
+        if not NO_PROFILE:
+            self.maintenance = Maintenance(self)
+            layout.addWidget(self.maintenance)
+            self.job.finished.connect(partial(self.maintenance.setEnabled, True))
+        self.buttons = QWidget()
+        outer.addWidget(self.buttons)
+        buttons = QHBoxLayout(self.buttons)
         buttons.addStretch()
         self.save_button = QPushButton("Save")
         self.reset_button = QPushButton("Reset")
@@ -173,17 +187,34 @@ class Settings(QWidget):
         self.update_migration()
 
     def update_migration(self):
-        if self.isVisible() and not self.job.isActive():
+        if self.isVisible() and not self.job.isActive() and not self.busy():
             self.migrate.setEnabled(self.cache.migration_needed())
 
     def migrate_torrents(self):
-        self.job.start(
-            "Migrate torrent files", self.cache.migrate_torrents, self.render
-        )
+        self.cache_job("Migrate torrent files", self.cache.migrate_torrents)
+
+    def busy(self):
+        return not NO_PROFILE and self.maintenance.timer.isActive()
+
+    def cache_job(self, name, operation):
+        if not NO_PROFILE:
+            self.maintenance.setEnabled(False)
+
+        def work(*, report):
+            stats = operation(report=report)
+            return stats, None if NO_PROFILE else inspect_disk(self.cache)
+
+        def complete(result):
+            stats, disk = result
+            self.render(stats)
+            if not NO_PROFILE:
+                self.maintenance.render(disk)
+
+        self.job.start(name, work, complete)
 
     def refresh(self):
-        if not self.job.isActive():
-            self.job.start("Measure caches", self.cache.measure, self.render)
+        if not self.job.isActive() and not self.busy():
+            self.cache_job("Measure caches", self.cache.measure)
 
     def render(self, stats):
         for table, (count, size) in stats.items():
@@ -204,7 +235,7 @@ class Settings(QWidget):
             )
             == QMessageBox.Yes
         ):
-            self.job.start("Clear cache", partial(self.cache.clear, table), self.render)
+            self.cache_job("Clear cache", partial(self.cache.clear, table))
 
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(
@@ -275,6 +306,8 @@ class Settings(QWidget):
         )
 
     def can_close(self):
+        if self.busy():
+            return False
         if not self.dirty():
             return True
         choice = QMessageBox.question(

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-19
+
+### Added
+
+- Added Database maintenance below Caches in Settings. It shows database sizes, reusable space and estimated temporary storage, with progress and measured savings for each action.
+- Added verified compaction for the active and legacy databases. EmpRemote checks the rebuilt schema, indexes, row counts and checksums before replacing a file.
+- Added offline review and selective import of legacy cache records. Current values stay in place. You can save conflicting copies separately and confirm removal of the older database after verification.
+- Added cleanup for completed installer downloads older than the installed version. Current, pending and in-progress updates stay in place.
+
 ## [0.34.0] - 2026-12-19
 
 ### Added
