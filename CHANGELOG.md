@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-19
+
+### Added
+
+- Added a storage selector beside Torrent files in Settings. Choose Zstd 1 or 3, LZ4, gzip 1 or 6, ZIP Deflate 6, uncompressed or automatic DuckDB storage, or raw files on disk. The choice applies immediately to new writes.
+- Added Migrate to convert only cached torrents that use a different storage setting. Conversion runs offline in the background and can resume after an interruption.
+
+### Changed
+
+- Switched new torrent files to independent Zstd level 1 compression for faster random reads. Existing files keep their current format until you choose Migrate.
+
 ## [0.33.0] - 2026-12-19
 
 ### Changed

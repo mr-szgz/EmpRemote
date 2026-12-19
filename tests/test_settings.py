@@ -131,7 +131,10 @@ def test_clear(tmp_path):
     report = Mock()
     stats = cache.clear("thumbnails", report=report)
     assert stats["thumbnails"] == (0, 0)
-    assert stats["torrent_files"] == (1, 7)
+    assert stats["torrent_files"] == (
+        1,
+        len(cache.db.execute("SELECT encoded FROM torrent_files").fetchone()[0]),
+    )
     assert cache.torrent_by_key("torrent") == b"torrent"
     assert all(stat == (0, 0) for stat in cache.clear(None, report=report).values())
 
@@ -194,3 +197,89 @@ def test_shared_worker_limit(qtbot):
     release.set()
     qtbot.waitUntil(lambda: len(results) == 4)
     assert results[2] != results[3]
+
+
+def test_storage_preferences(qtbot, monkeypatch, tmp_path):
+    from threading import Event
+
+    monkeypatch.setattr(app, "cache_path", lambda: tmp_path / "cache.duckdb")
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
+    )
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    w = app.Window()
+    qtbot.addWidget(w)
+    w.show()
+    w.open_settings()
+    tab = w.preferences
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    assert tab.storage.currentText() == "Zstd 1"
+    assert not tab.migrate.isEnabled()
+    w.cache.store_torrent_by_key("a", b"hello" * 500)
+    assert not tab.migrate.isEnabled()
+    tab.storage.setCurrentText("Raw filesystem")
+    assert tab.migrate.isEnabled()
+    assert w.settings.value("torrentStorage") == "files"
+    w.cache.store_torrent_by_key("b", b"other")
+    assert w.cache.torrent_path("b").read_bytes() == b"other"
+    assert not w.cache.torrent_path("a").exists()
+    original = w.cache.migrate_torrents
+    started, release = Event(), Event()
+
+    def migrate(*, report):
+        started.set()
+        release.wait(5)
+        return original(report=report)
+
+    monkeypatch.setattr(w.cache, "migrate_torrents", migrate)
+    tab.migrate.click()
+    qtbot.waitUntil(started.is_set)
+    assert not tab.migrate.isEnabled()
+    assert not tab.storage.isEnabled()
+    release.set()
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    assert not tab.migrate.isEnabled()
+    assert tab.rows["torrent_files"][0].text() == "2"
+    assert w.cache.torrent_path("a").read_bytes() == b"hello" * 500
+    w.close()
+    second = app.Window()
+    qtbot.addWidget(second)
+    second.show()
+    second.open_settings()
+    tab = second.preferences
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    assert tab.storage.currentData() == "files"
+    assert not tab.migrate.isEnabled()
+    tab.storage.setCurrentText("Zstd 3")
+    assert tab.migrate.isEnabled()
+    second.cache.clear("torrent_files", report=Mock())
+    assert not tab.migrate.isEnabled()
+
+
+def test_partial_migration_resumes_offline(tmp_path, monkeypatch):
+    from empremote import cache
+
+    path = tmp_path / "partial.duckdb"
+    db = Cache(path, torrent_storage="auto")
+    data = {str(i): bytes([i]) * 5000 for i in range(35)}
+    for source, payload in data.items():
+        db.store_torrent_by_key(source, payload)
+    db.torrent_storage = "zstd-1"
+    with monkeypatch.context() as m:
+        m.setattr(cache, "queue_cleared", Mock(side_effect=[False, True]))
+        db.migrate_torrents(report=Mock())
+    assert db.migration_needed()
+    assert db.db.execute(
+        "SELECT count(*) FROM torrent_files WHERE storage='zstd-1'"
+    ).fetchone() == (16,)
+    db.db.close()
+    db = Cache(path)
+    assert {k: db.torrent_by_key(k) for k in data} == data
+    db.migrate_torrents(report=Mock())
+    assert not db.migration_needed()
+    assert {k: db.torrent_by_key(k) for k in data} == data
+    db.db.close()

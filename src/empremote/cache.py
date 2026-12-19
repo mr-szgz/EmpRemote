@@ -1,6 +1,7 @@
 import json
 from dataclasses import asdict
 from hashlib import sha256
+from pathlib import Path
 from threading import Lock
 from urllib.parse import urljoin
 
@@ -9,8 +10,9 @@ from platformdirs import user_cache_path
 from PySide6.QtCore import QObject, Signal
 
 from . import APP
-from .jobs import stop_requested
+from .jobs import queue_cleared, stop_requested
 from .models import NO_ARTWORK, Torrent
+from .storage import DEFAULT_STORAGE, decode, encode
 
 # Bump when the table layout or serialized payloads change incompatibly.
 CACHE_SCHEMA_VERSION = 2
@@ -39,7 +41,7 @@ def listing_key(source, item):
 CACHES = {
     "thumbnails": ("Images", "octet_length(data)"),
     "torrent_sources": ("Torrent listings", "octet_length(encode(payload))"),
-    "torrent_files": ("Torrent files", "octet_length(data)"),
+    "torrent_files": ("Torrent files", "coalesce(stored_size,octet_length(data))"),
     "torrents": ("Torrent records", "octet_length(encode(to_json(torrents)))"),
     "bookmarks": ("Bookmarks", "octet_length(encode(to_json(bookmarks)))"),
     "notifications": ("Notifications", "octet_length(encode(to_json(notifications)))"),
@@ -50,6 +52,7 @@ CACHES = {
 
 
 class Cache(QObject):
+    torrent_files_changed = Signal()
     posters_changed = Signal(str, object)
     thumbnail_changed = Signal(str)
     posters_cleared = Signal()
@@ -64,11 +67,16 @@ class Cache(QObject):
         minutes=60,
         *,
         image_quality="Medium",
+        torrent_storage=DEFAULT_STORAGE,
         memory_gib=DEFAULT_MEMORY_GIB,
         startup=None,
     ):
         super().__init__()
         self.write_lock = Lock()
+        self.torrent_lock = Lock()
+        self.torrent_storage = torrent_storage
+        if path != ":memory:":
+            self.torrent_folder = Path(path).with_suffix(".torrents")
         self.minutes = minutes
         self.image_quality = image_quality
         self.memory_gib = memory_gib
@@ -119,6 +127,12 @@ class Cache(QObject):
         tables = self.db.execute("SHOW TABLES").fetchall()
         if "digest" not in self.db.table("torrent_files").columns:
             self.db.execute("ALTER TABLE torrent_files ADD COLUMN digest BLOB")
+        if "storage" not in self.db.table("torrent_files").columns:
+            self.db.execute("""
+                ALTER TABLE torrent_files ADD COLUMN storage VARCHAR DEFAULT 'auto';
+                ALTER TABLE torrent_files ADD COLUMN encoded BLOB USING COMPRESSION uncompressed;
+                ALTER TABLE torrent_files ADD COLUMN stored_size BIGINT;
+            """)
         if ("detail_metadata",) not in tables:
             self.db.execute("""
                 CREATE TABLE detail_metadata (
@@ -303,32 +317,108 @@ class Cache(QObject):
             db.execute("DELETE FROM poster_hashes WHERE source=?", [key(url)])
         self.thumbnail_changed.emit(url)
 
+    def torrent_path(self, source):
+        return self.torrent_folder / f"{key(source)}.torrent"
+
     def torrent_by_key(self, source):
-        with self.db.cursor() as db:
+        with self.torrent_lock, self.db.cursor() as db:
             row = db.execute(
-                "SELECT data, digest FROM torrent_files WHERE source=?", [source]
+                "SELECT storage, coalesce(encoded,data), digest FROM torrent_files WHERE source=?",
+                [source],
             ).fetchone()
-            if row:
-                data, digest = row
-                # Fingerprint pre-upgrade files only on their first byte read.
-                if digest is None:
-                    with self.write_lock:
-                        db.execute(
-                            "UPDATE torrent_files SET digest=? WHERE source=? AND digest IS NULL AND data=?",
-                            [sha256(data).digest(), source, data],
-                        )
-                return data
+            if row is None:
+                return
+            mode, data, digest = row
+            if mode == "files":
+                return self.torrent_path(source).read_bytes()
+            if digest is None:
+                db.execute(
+                    "UPDATE torrent_files SET digest=? WHERE source=?",
+                    [sha256(data).digest(), source],
+                )
+        return decode(mode, data)
+
+    def write_torrent(self, db, source, data, mode):
+        payload = encode(mode, data)
+        raw = encoded = None
+        if mode == "auto":
+            raw = payload
+        elif mode == "files":
+            self.torrent_folder.mkdir(exist_ok=True)
+            path = self.torrent_path(source)
+            staging = path.with_suffix(".tmp")
+            staging.write_bytes(payload)
+            staging.replace(path)
+        else:
+            encoded = payload
+        db.execute(
+            """INSERT OR REPLACE INTO torrent_files
+               (source,data,digest,storage,encoded,stored_size) VALUES (?,?,?,?,?,?)""",
+            [source, raw, sha256(data).digest(), mode, encoded, len(payload)],
+        )
 
     def store_torrent_by_key(self, source, data):
-        with self.write_lock, self.db.cursor() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO torrent_files VALUES (?,?,?)",
-                [source, data, sha256(data).digest()],
-            )
+        mode = self.torrent_storage
+        with self.torrent_lock, self.db.cursor() as db:
+            previous = db.execute(
+                "SELECT storage FROM torrent_files WHERE source=?", [source]
+            ).fetchone()
+            self.write_torrent(db, source, data, mode)
+            if previous == ("files",) and mode != "files":
+                self.torrent_path(source).unlink()
+        self.torrent_files_changed.emit()
 
     def discard_torrent(self, source):
-        with self.write_lock, self.db.cursor() as db:
-            db.execute("DELETE FROM torrent_files WHERE source=?", [source])
+        with self.torrent_lock, self.db.cursor() as db:
+            previous = db.execute(
+                "DELETE FROM torrent_files WHERE source=? RETURNING storage", [source]
+            ).fetchone()
+            if previous == ("files",):
+                self.torrent_path(source).unlink()
+        self.torrent_files_changed.emit()
+
+    def migration_needed(self):
+        with self.db.cursor() as db:
+            return db.execute(
+                "SELECT EXISTS (SELECT 1 FROM torrent_files WHERE storage<>?)",
+                [self.torrent_storage],
+            ).fetchone()[0]
+
+    def migrate_torrents(self, *, report):
+        mode = self.torrent_storage
+        with self.db.cursor() as db:
+            sources = db.execute(
+                "SELECT source FROM torrent_files WHERE storage<>?", [mode]
+            ).fetchall()
+            # Small transactions release the torrent lock between batches.
+            for start in range(0, len(sources), 16):
+                if queue_cleared() or stop_requested():
+                    break
+                batch = sources[start : start + 16]
+                with self.torrent_lock:
+                    db.begin()
+                    files = []
+                    for (source,) in batch:
+                        row = db.execute(
+                            "SELECT storage, coalesce(encoded,data) FROM torrent_files WHERE source=? AND storage<>?",
+                            [source, mode],
+                        ).fetchone()
+                        if row is None:
+                            continue
+                        current, payload = row
+                        if current == "files":
+                            path = self.torrent_path(source)
+                            data = path.read_bytes()
+                            files.append(path)
+                        else:
+                            data = decode(current, payload)
+                        self.write_torrent(db, source, data, mode)
+                    db.commit()
+                    for path in files:
+                        path.unlink()
+                report("Migrating torrent files", start + len(batch), len(sources))
+        self.torrent_files_changed.emit()
+        return self.measure(report=report)
 
     def store_notifications(self, listing):
         rows = [(name, row) for name, group in listing.rows for row in group]
@@ -601,8 +691,12 @@ class Cache(QObject):
 
     def clear(self, table, *, report):
         tables = list(CACHES) if table is None else [table]
-        with self.write_lock, self.db.cursor() as db:
+        with self.write_lock, self.torrent_lock, self.db.cursor() as db:
             db.begin()
+            if "torrent_files" in tables:
+                files = db.execute(
+                    "SELECT source FROM torrent_files WHERE storage='files'"
+                ).fetchall()
             for index, name in enumerate(tables, 1):
                 if stop_requested():
                     db.rollback()
@@ -627,6 +721,11 @@ class Cache(QObject):
                     AND source NOT IN (SELECT source FROM torrent_files)
                 """)
             db.commit()
+            if "torrent_files" in tables:
+                for (source,) in files:
+                    self.torrent_path(source).unlink()
+        if "torrent_files" in tables:
+            self.torrent_files_changed.emit()
         if "details" in tables:
             self.tags_cleared.emit()
         if {"torrent_sources", "details", "thumbnails"}.intersection(tables):

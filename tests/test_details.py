@@ -3603,3 +3603,104 @@ def test_cached_details_concurrent_restart_and_refresh(tmp_path, monkeypatch):
     cache.clear("torrent_files", report=Mock())
     assert cache.detail_source(SITE, 17)[3] is None
     cache.db.close()
+
+
+def test_torrent_storage_and_offline_migration(tmp_path, monkeypatch):
+    import duckdb
+
+    from empremote.storage import STORAGE
+
+    monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
+    path = tmp_path / "mixed.duckdb"
+    blob = torrent_file()
+    legacy = key(SITE + "/get/0")
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE torrent_files(source VARCHAR PRIMARY KEY,data BLOB)")
+        db.execute("INSERT INTO torrent_files VALUES (?,?)", [legacy, blob])
+    cache = app.Cache(path)
+    assert cache.torrent_storage == "zstd-1"
+    assert cache.migration_needed()
+    assert cache.torrent_by_key(legacy) == blob
+    rows = []
+    contents = {legacy: blob}
+    for n, mode in enumerate(STORAGE, 1):
+        entry = lt.bdecode(blob)
+        entry[b"metadata"][b"title"] = f"Demo {n}".encode()
+        data = lt.bencode(entry)
+        source = key(SITE + f"/get/{n}")
+        contents[source] = data
+        cache.torrent_storage = mode
+        cache.store_torrent_by_key(source, data)
+    for n in range(len(contents)):
+        rows.append(tracker.Torrent(str(n), "1 KiB", "1", "0", f"/get/{n}", "", n))
+    cache.store_sources(SITE, rows)
+    cache.store_thumbnail("unchanged", b"image")
+    cache.db.execute("CHECKPOINT")
+    assert cache.db.execute(
+        "SELECT DISTINCT compression FROM pragma_storage_info('torrent_files') WHERE column_name='encoded' AND segment_type='BLOB'"
+    ).fetchall() == [("Uncompressed",)]
+    assert dict(
+        cache.db.execute("SELECT source,storage FROM torrent_files").fetchall()
+    ) == dict(zip(contents, ["auto", *STORAGE]))
+    cache.db.close()
+
+    def verify(folder):
+        folder.mkdir()
+        for n, (source, expected) in enumerate(contents.items()):
+            assert cache.torrent_by_key(source) == expected
+            assert details.lookup(cache, SITE, n, report=Mock()).title == (
+                "Demo Unicode ✓" if n == 0 else f"Demo {n}"
+            )
+        tracker.download_torrents(
+            tracker.Listing(SITE, rows, {}), rows, folder, report=Mock(), cache=cache
+        )
+        assert [
+            (folder / f"{n}.torrent").read_bytes() for n in range(len(rows))
+        ] == list(contents.values())
+        assert cache.thumbnail("unchanged") == b"image"
+
+    cache = app.Cache(path)
+    verify(tmp_path / "mixed")
+    writes = Mock(wraps=cache.write_torrent)
+    monkeypatch.setattr(cache, "write_torrent", writes)
+    cache.migrate_torrents(report=Mock())
+    assert writes.call_count == len(contents) - 1
+    assert all(call.args[1] != key(SITE + "/get/1") for call in writes.call_args_list)
+    assert not cache.migration_needed()
+    cache.migrate_torrents(report=Mock())
+    assert writes.call_count == len(contents) - 1
+    cache.db.close()
+    compact = tmp_path / "compact.duckdb"
+    with duckdb.connect() as db:
+        db.execute(
+            f"ATTACH '{path.as_posix()}' AS original; ATTACH '{compact.as_posix()}' AS compacted; COPY FROM DATABASE original TO compacted; CHECKPOINT compacted"
+        )
+    compact.replace(path)
+    cache = app.Cache(path)
+    verify(tmp_path / "compacted")
+    for mode in [
+        "files",
+        "gzip-1",
+        "gzip-6",
+        "auto",
+        "raw",
+        "zip-6",
+        "lz4",
+        "zstd-3",
+        "zstd-1",
+    ]:
+        cache.torrent_storage = mode
+        assert cache.migration_needed()
+        cache.migrate_torrents(report=Mock())
+        assert not cache.migration_needed()
+        cache.db.close()
+        cache = app.Cache(path, torrent_storage=mode)
+        verify(tmp_path / mode)
+    cache.torrent_storage = "files"
+    cache.migrate_torrents(report=Mock())
+    cache.discard_torrent(legacy)
+    assert not cache.torrent_path(legacy).exists()
+    cache.clear("torrent_files", report=Mock())
+    assert not list(cache.torrent_folder.iterdir())
+    assert not cache.migration_needed()
+    cache.db.close()

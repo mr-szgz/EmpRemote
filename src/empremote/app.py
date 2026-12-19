@@ -53,6 +53,7 @@ from .jobs import Job
 from .related import Related
 from .settings import SessionSettings, Settings
 from .status import Status
+from .storage import DEFAULT_STORAGE
 from .tags import TagsDock
 from .torrents import DetailDock, Torrents, TorrentTab
 from .updates import UpdateDialog
@@ -828,6 +829,7 @@ class Window(QMainWindow):
             ":memory:" if NO_PROFILE else cache_path(),
             self.settings.value("cacheMinutes", 60, type=int),
             image_quality=self.settings.value("imageCacheQuality", "Medium"),
+            torrent_storage=self.settings.value("torrentStorage", DEFAULT_STORAGE),
             memory_gib=self.settings.value(
                 "cacheMemoryGiB", DEFAULT_MEMORY_GIB, type=int
             ),

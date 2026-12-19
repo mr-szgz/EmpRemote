@@ -23,6 +23,7 @@ from . import NO_PROFILE
 from .cache import CACHES
 from .images import IMAGE_PRESETS
 from .jobs import Job
+from .storage import STORAGE
 
 
 class SessionSettings(dict):
@@ -123,6 +124,24 @@ class Settings(QWidget):
             grid.addWidget(size, row, 2, Qt.AlignRight)
             grid.addWidget(clear, row, 3)
             self.rows[table] = count, size, clear
+            if table == "torrent_files":
+                self.storage = QComboBox()
+                self.storage.setAccessibleName("Torrent file storage")
+                self.storage.setToolTip(
+                    "Applies immediately to new files. Migrate converts existing files offline."
+                )
+                for mode, (title, _, _) in STORAGE.items():
+                    if mode != "files" or not NO_PROFILE:
+                        self.storage.addItem(title, mode)
+                self.storage.setCurrentIndex(
+                    self.storage.findData(self.cache.torrent_storage)
+                )
+                self.storage.currentIndexChanged.connect(self.change_storage)
+                self.migrate = QPushButton("Migrate", enabled=False)
+                self.migrate.setAccessibleName("Migrate torrent files")
+                self.migrate.clicked.connect(self.migrate_torrents)
+                grid.addWidget(self.storage, row, 4)
+                grid.addWidget(self.migrate, row, 5)
         self.total = QLabel()
         self.all = QPushButton("Clear all")
         self.all.clicked.connect(partial(self.clear, None))
@@ -130,6 +149,8 @@ class Settings(QWidget):
         grid.addWidget(self.total, len(CACHES) + 1, 2, Qt.AlignRight)
         grid.addWidget(self.all, len(CACHES) + 1, 3)
         self.job = Job(self.table, window.activity)
+        self.cache.torrent_files_changed.connect(self.update_migration)
+        self.job.finished.connect(self.update_migration)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         buttons.addStretch()
@@ -144,6 +165,21 @@ class Settings(QWidget):
         self.save_button.clicked.connect(self.save)
         self.reset_button.clicked.connect(self.reset)
         self.reset()
+
+    def change_storage(self):
+        mode = self.storage.currentData()
+        self.cache.torrent_storage = mode
+        self.host.settings.setValue("torrentStorage", mode)
+        self.update_migration()
+
+    def update_migration(self):
+        if self.isVisible() and not self.job.isActive():
+            self.migrate.setEnabled(self.cache.migration_needed())
+
+    def migrate_torrents(self):
+        self.job.start(
+            "Migrate torrent files", self.cache.migrate_torrents, self.render
+        )
 
     def refresh(self):
         if not self.job.isActive():
