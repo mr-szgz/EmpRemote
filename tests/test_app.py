@@ -278,6 +278,85 @@ def test_search():
     assert row.grabbed and not row.snatched
 
 
+def test_top10(qtbot, monkeypatch, tmp_path):
+    def group(name, limit, numbers):
+        links = "".join(
+            f'<a href="/top10.php?type=torrents&limit={n}&details={name}">Top {n}</a>'
+            for n in (100, 250, 500)
+        )
+        rows = "".join(
+            f"""<tr class="torrent"><td>
+            <a title="Download Torrent" href="/torrents.php?action=download&id={n}"></a>
+            <a href="/torrents.php?id={n}">Torrent {n}</a></td>
+            <td class="top10 nobr">20 GiB</td><td class="top10">2 GiB</td>
+            <td class="top10">9</td><td class="top10">7</td><td class="top10">3</td>
+            <td class="top10">10</td><td class="top10">Uploader</td></tr>"""
+            for n in numbers
+        )
+        return f"""<div class="head">Top {limit} {name}<small>{links}</small></div>
+        <table class="torrent_table">{rows}</table>"""
+
+    def response(path, content):
+        return Mock(
+            url=SITE + path,
+            content=HTML.split(b"<input")[0] + content.encode() + b"</div>",
+        )
+
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
+    )
+    client = Mock()
+    expanded = "/top10.php?type=torrents&limit=500&details=day"
+    client.get.side_effect = [
+        response(
+            tracker.TOP10, group("day", 10, range(1, 11)) + group("week", 10, [1, 11])
+        ),
+        response(expanded, group("day", 500, range(105, 0, -1))),
+    ]
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    window = app.Window()
+    qtbot.addWidget(window)
+    window.host.setCurrentText(SITE)
+    page = window.by_kind("Top 10")
+    window.tabs.setCurrentWidget(page)
+    page.refresh_button.click()
+    qtbot.waitUntil(lambda: page.view.count() == 11)
+    assert page.collection.count() == 3
+    assert not page.limit.isEnabled()
+    page.collection.setCurrentIndex(1)
+    assert page.view.count() == 10
+    row = page.view.item(0).data(Qt.UserRole)
+    assert (row.title, row.size, row.seeds, row.peers) == (
+        "Torrent 1",
+        "2 GiB",
+        "7",
+        "3",
+    )
+    window.cache.store_details(SITE, 10, {"properties": {"Tags": ["indexed"]}})
+    page.limit.setCurrentIndex(3)
+    page.limit.activated.emit(3)
+    qtbot.waitUntil(lambda: page.view.count() == 105)
+    client.get.assert_called_with(SITE + expanded, timeout=30)
+    monkeypatch.setattr(page, "start_index", Mock())
+    page.index_button.click()
+    assert page.index_numbers == [n for n in range(105, 0, -1) if n != 10]
+    page.limit.setCurrentIndex(1)
+    page.limit.activated.emit(1)
+    assert list(page.view.numbers) == list(range(105, 5, -1))
+    page.collection.setCurrentIndex(2)
+    assert list(page.view.numbers) == [1, 11]
+    page.collection.setCurrentIndex(1)
+    assert page.limit.currentText() == "Top 100"
+    page.open_button.click()
+    assert window.tabs.currentWidget().view.count() == 100
+    assert client.get.call_count == 2
+
+
 def test_collages():
     from bs4 import BeautifulSoup
 
@@ -671,6 +750,7 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
         "Bookmarks": ("Masonry", "Title Z–A"),
         "Notifications": ("Masonry", "Title A–Z"),
         "Collages": ("Grid", "Smallest first"),
+        "Top 10": ("Grid", "Tracker order"),
         "Search": ("Masonry", "Newest uploads first"),
     }
     for page in first.pages:

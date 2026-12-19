@@ -16,6 +16,7 @@ from .models import Listing, Torrent
 NOTIFICATIONS = "/torrents.php?action=notify"
 BOOKMARKS = "/bookmarks.php?type=torrents"
 COLLAGES = "/userhistory.php?action=subscribed_collages&showall=1"
+TOP10 = "/top10.php"
 
 
 def links(page):
@@ -221,6 +222,39 @@ def collages(page):
     return rows
 
 
+def ranked_torrent(row):
+    title = row.select_one('a[href^="/torrents.php?id="]')
+    download = row.select_one('a[href^="/torrents.php?action=download&"]')
+    snatched, grabbed = tracker_status(download)
+    cells = row.select("td.top10")
+    return Torrent(
+        title.get_text(strip=True),
+        cells[1].get_text(strip=True),
+        cells[3].get_text(strip=True),
+        cells[4].get_text(strip=True),
+        download["href"],
+        "",
+        int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
+        snatched=snatched,
+        grabbed=grabbed,
+    )
+
+
+def top10(content):
+    groups = []
+    pages = {}
+    for table in content.select("table.torrent_table"):
+        heading = table.find_previous_sibling("div", class_="head")
+        title = heading.contents[0].strip().split(maxsplit=2)[2]
+        for link in heading.select('a[href*="type=torrents"]'):
+            limit = int(parse_qs(urlsplit(link["href"]).query)["limit"][0])
+            pages[title, limit] = link["href"]
+        groups.append(
+            (title, [ranked_torrent(row) for row in table.select("tr.torrent")])
+        )
+    return groups, pages
+
+
 def page_account(page, url):
     profile = page.select_one("#userinfo_username a")["href"]
     return f"{urlsplit(url).hostname}/{parse_qs(urlsplit(profile).query)['id'][0]}"
@@ -240,7 +274,10 @@ def read_page(client, url, kind, report):
     report(f"Reading {kind.lower()} rows", 3, 5)
     content = page.select_one("#userinfo_username").find_next(id="content")
     clear_links = {}
-    if kind == "Notifications":
+    pages = links(page)
+    if kind == "Top 10":
+        rows, pages = top10(content)
+    elif kind == "Notifications":
         rows, clear_links = notifications(page)
     elif kind == "Bookmarks":
         rows = bookmarks(content)
@@ -249,7 +286,7 @@ def read_page(client, url, kind, report):
     else:
         rows = search_results(content)
     account = page_account(page, response.url)
-    return Listing(response.url, rows, links(page), account, clear_links), number
+    return Listing(response.url, rows, pages, account, clear_links), number
 
 
 def fetch(url, kind, *, report):

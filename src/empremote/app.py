@@ -4,7 +4,7 @@ from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import distribution, version
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import qt_themes
 from PySide6.QtCore import (
@@ -116,6 +116,7 @@ class Collages(Collage):
         self.open_button.clicked.connect(self.open_collection)
         selector = QHBoxLayout()
         selector.addWidget(self.collection, 1)
+        self.selector = selector
         selector.addWidget(self.open_button)
         self.body.insertLayout(1, selector)
         self.refresh_button = QPushButton("Refresh")
@@ -172,6 +173,92 @@ class Collages(Collage):
         )
         self.window.add_closable(tab, title)
         self.window.tabs.setCurrentWidget(tab)
+
+
+class RankingGroup(Collage):
+    parent_kind = "Top 10"
+    index_title = "Index ranked torrent details"
+
+
+class Top10(Collages):
+    kind = "Top 10"
+    paginated = False
+    all_groups = "All rankings"
+    group_tab = RankingGroup
+    index_title = RankingGroup.index_title
+
+    def __init__(self, window):
+        self.limit = QComboBox()
+        self.limit.setAccessibleName("Ranking size")
+        self.limit.activated.connect(self.change_limit)
+        super().__init__(window)
+        self.selector.insertWidget(1, self.limit)
+
+    def reset(self):
+        super().reset()
+        self.rankings = {}
+        self.limit.clear()
+        self.limit.setEnabled(False)
+
+    def refresh(self):
+        if self.limit.currentIndex() > 0:
+            self.fetch_ranking(self.collection.currentText(), self.limit.currentData())
+        else:
+            self.request(self.window.site() + tracker.TOP10)
+
+    def render(self, listing, *, cached_details=None):
+        title = self.collection.currentText()
+        super().render(listing, cached_details=cached_details)
+        self.collection.setCurrentText(title)
+
+    def show_rows(self, listing):
+        self.rankings = {title: (10, rows) for title, rows in listing.rows}
+        self.selected_sizes = dict.fromkeys(self.rankings, 10)
+        super().show_rows(listing)
+
+    def select_collection(self, index):
+        if self.listing is None:
+            return
+        self.limit.clear()
+        self.limit.setEnabled(index > 0)
+        if index:
+            title = self.collection.currentText()
+            self.limit.addItem("Top 10", 10)
+            for name, size in self.listing.pages:
+                if name == title:
+                    self.limit.addItem(f"Top {size}", size)
+            self.limit.setCurrentIndex(self.limit.findData(self.selected_sizes[title]))
+        super().select_collection(index)
+
+    def change_limit(self):
+        title = self.collection.currentText()
+        size = self.limit.currentData()
+        loaded, rows = self.rankings[title]
+        if size > loaded:
+            self.limit.setCurrentIndex(self.limit.findData(self.selected_sizes[title]))
+            self.fetch_ranking(title, size)
+        else:
+            self.display_ranking(title, size, rows)
+
+    def fetch_ranking(self, title, size):
+        url = urljoin(self.listing.url, self.listing.pages[title, size])
+        self.window.job.start(
+            f"Top {size} {title}",
+            partial(tracker.fetch, url, self.kind),
+            partial(self.receive_ranking, size),
+        )
+
+    def receive_ranking(self, size, listing):
+        [(title, rows)] = listing.rows
+        self.rankings[title] = size, rows
+        self.limit.setCurrentIndex(self.limit.findData(size))
+        self.display_ranking(title, size, rows)
+
+    def display_ranking(self, title, size, rows):
+        index = self.collection.currentIndex()
+        self.selected_sizes[title] = size
+        self.listing.rows[index - 1] = title, rows[:size]
+        super().select_collection(index)
 
 
 class NotificationActions:
@@ -726,6 +813,7 @@ class Window(QMainWindow):
             Collages(self),
             Search(self),
             self.notifications,
+            Top10(self),
         ):
             if self.settings.contains(f"grids/{page.kind}/layout"):
                 page.layout_mode.setCurrentIndex(

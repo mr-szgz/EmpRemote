@@ -516,7 +516,7 @@ def test_lookup_tabs(window, qtbot, monkeypatch):
     assert w.details.properties.topLevelItem(0).text(1) == "17"
     w.tabs.tabBar().moveTab(w.tabs.indexOf(tab), 0)
     w.open_torrent(17)
-    assert w.tabs.count() == 7
+    assert w.tabs.count() == 8
     w.tabs.setCurrentWidget(w.status_page)
     assert w.details.content.isHidden()
     w.close()
@@ -526,7 +526,7 @@ def test_lookup_tabs(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not restored.activity.active)
     assert restored.tabs.widget(0).number == 17
     restored.tabs.tabBar().tabButton(0, QTabBar.RightSide).click()
-    assert restored.tabs.count() == 6
+    assert restored.tabs.count() == 7
 
 
 def torrent_file():
@@ -890,7 +890,7 @@ def test_grid_status_filter(window, page_index):
 
 @pytest.mark.parametrize("deferred", [False, True])
 def test_grid_status_tracks_other_grid_updates(window, deferred):
-    bookmarks, _, search, _ = window.pages
+    bookmarks, search = window.by_kind("Bookmarks"), window.by_kind("Search")
     listing = grid_listing(window, [17])
     listing.rows[0].snatched = True
     listing.rows[0].grabbed = False
@@ -972,7 +972,7 @@ def test_bookmark_change_supersedes_pending_restore(window, qtbot, monkeypatch):
 
 
 def test_removing_bookmark_preserves_other_filtered_selections(window):
-    bookmarks, _, search, _ = window.pages
+    bookmarks, search = window.by_kind("Bookmarks"), window.by_kind("Search")
     bookmarks.scanned(grid_listing(window, [30, 31]), index_missing=False)
     bookmarks.status_filter.setCurrentText("Bookmarked")
     search.add_rows(grid_listing(window, [30, 31]).rows, index_missing=False)
@@ -1564,7 +1564,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
 def test_bookmark_indicator(window, qtbot, mode):
     from PySide6.QtGui import QIcon, QPixmap
 
-    bookmarks, _, search, _ = window.pages
+    bookmarks, search = window.by_kind("Bookmarks"), window.by_kind("Search")
     window.tabs.setCurrentWidget(search)
     search.layout_mode.setCurrentText(mode)
     view = search.view
@@ -1580,13 +1580,11 @@ def test_bookmark_indicator(window, qtbot, mode):
 
     def color():
         rect = view.visualItemRect(item)
-        return (
-            view.viewport()
-            .grab(rect)
-            .toImage()
-            .pixelColor(rect.width() - 18, 14)
-            .name()
-        )
+        image = view.viewport().grab(rect).toImage()
+        scale = image.devicePixelRatio()
+        return image.pixelColor(
+            round((rect.width() - 18) * scale), round(14 * scale)
+        ).name()
 
     assert status.text(1) == "No"
     assert color() == "#ff0000"

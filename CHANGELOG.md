@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added a Top 10 tab with selectable torrent rankings and Top 100, 250, and 500 views that share indexed details.
 - Added five image cache quality presets for new covers and previews, with Medium selected by default.
 - Added a DuckDB memory limit for the disk cache. It defaults to 4 GiB and takes effect when you save settings.
 
