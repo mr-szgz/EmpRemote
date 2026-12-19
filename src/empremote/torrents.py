@@ -287,7 +287,7 @@ class TorrentTab(QWidget):
 
     def render(self, data):
         self.scan.setEnabled(bool(data.links))
-        self.gallery.populate([])
+        self.gallery.reset_images()
         self.title.setText(data.title)
         self.body.setMarkdown(data.description)
         self.body.setVisible(bool(data.description))
@@ -425,17 +425,26 @@ class PropertyList(QTreeWidget):
         self.images = None
         self.add_files(data.files)
 
-    def add_images(self, urls):
+    def reset_images(self):
         QToolTip.hideText()
         if self.images:
             self.takeTopLevelItem(self.indexOfTopLevelItem(self.images))
-        self.images = self.add_group("Images", "Image", urls, before=self.links)
+        self.images = None
 
-    def show_image(self, index, pixmap):
+    def show_image(self, url, pixmap):
+        if self.images is None:
+            self.images = self.add_group("Images", "Image", [url], before=self.links)
+            item = self.images.child(0)
+        else:
+            count = str(self.images.childCount() + 1)
+            self.images.setText(1, count)
+            self.images.setToolTip(1, count)
+            item = QTreeWidgetItem(self.images, [f"Image {count}", url])
+            item.setToolTip(1, url)
         thumbnail = pixmap.scaled(
             self.iconSize(), Qt.KeepAspectRatio, Qt.SmoothTransformation
         )
-        self.images.child(index).setIcon(1, QIcon(thumbnail))
+        item.setIcon(1, QIcon(thumbnail))
 
 
 class CoverPreview(QLabel):
@@ -470,6 +479,12 @@ class CoverPreview(QLabel):
     def set_primary(self, data):
         self.frames.insert(0, data)
         self.show_frame()
+
+    def reset_linked(self):
+        primary = self.frames[0] if len(self.frames) > len(self.urls) else None
+        self.clear()
+        if primary:
+            self.set_primary(primary)
 
     def add_linked(self, url, data, *, has_cover):
         if url in self.urls:
@@ -720,34 +735,31 @@ class DetailDock(QDockWidget):
             self.window.statusBar().showMessage("No supported images", 4000)
 
     def show_previews(self, urls):
-        self.properties.add_images(urls)
+        self.properties.reset_images()
+        self.cover.reset_linked()
+        self.cover.setVisible(bool(self.data.cover))
         current = self.window.tabs.currentWidget()
         if isinstance(current, TorrentTab):
-            current.gallery.populate(urls)
+            current.gallery.reset_images()
         if not urls:
             return
         generation = self.generation
         cached = self.window.cache.cached_images(urls)
-        pending = dict(enumerate(urls))
-        index = 0
+        urls = sorted(urls, key=lambda url: url not in cached)
+        index = -1
 
         def operation():
             nonlocal index
-            index = next(iter(pending))
-            if cached:
-                index = next(i for i, url in pending.items() if url in cached)
-                cached.remove(pending[index])
-            elif isinstance(current, TorrentTab) and current.gallery.isVisible():
-                gallery = current.gallery
-                for row in pending:
-                    if gallery.visualItemRect(gallery.item(row)).intersects(
-                        gallery.viewport().rect()
-                    ):
-                        index = row
-                        break
-            done = len(urls) - len(pending)
-            url = pending.pop(index)
-            return partial(image, self.window.cache, url, self.number, done, len(urls))
+            index += 1
+            return partial(
+                image,
+                self.window.cache,
+                urls[index],
+                self.number,
+                index,
+                len(urls),
+                linked=True,
+            )
 
         def advance(result):
             if generation != self.generation:
@@ -755,13 +767,13 @@ class DetailDock(QDockWidget):
             if result is not None:
                 pixmap = QPixmap()
                 pixmap.loadFromData(result[0])
-                self.properties.show_image(index, pixmap)
+                self.properties.show_image(urls[index], pixmap)
                 self.cover.add_linked(
                     urls[index], result[0], has_cover=bool(self.data.cover)
                 )
                 if isinstance(current, TorrentTab):
-                    current.gallery.display(index, pixmap)
-            if pending:
+                    current.gallery.display(urls[index], pixmap)
+            if index + 1 < len(urls):
                 return operation(), 0
 
         self.start_previews(

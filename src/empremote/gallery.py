@@ -73,7 +73,15 @@ def fetch_linked_images(cache, site, rows, *, report):
                 if queue_cleared() or stop_requested():
                     return
                 if url != cover and url not in cached:
-                    image(cache, url, number, index, len(urls), report=progress)
+                    image(
+                        cache,
+                        url,
+                        number,
+                        index,
+                        len(urls),
+                        report=progress,
+                        linked=True,
+                    )
         report(f"Processed torrent {number}", done + 1, total)
 
 
@@ -150,17 +158,15 @@ class Gallery(QListWidget):
         self.itemDoubleClicked.connect(self.enlarge)
         self.hide()
 
-    def populate(self, urls):
+    def reset_images(self):
         self.clear()
-        for url in urls:
-            item = QListWidgetItem(self)
-            item.setData(Qt.UserRole, url)
-            item.setSizeHint(QSize(168, 130))
-            item.setFlags(Qt.NoItemFlags)
-        self.setVisible(bool(urls))
+        self.hide()
 
-    def display(self, index, pixmap):
-        item = self.item(index)
+    def display(self, url, pixmap):
+        item = QListWidgetItem(self)
+        item.setData(Qt.UserRole, url)
+        item.setSizeHint(QSize(168, 130))
+        self.show()
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         item.setIcon(
             QIcon(

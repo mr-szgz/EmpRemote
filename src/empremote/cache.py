@@ -18,6 +18,7 @@ from .storage import DEFAULT_STORAGE, decode, encode
 # Bump when the table layout or serialized payloads change incompatibly.
 CACHE_SCHEMA_VERSION = 2
 DEFAULT_MEMORY_GIB = 4
+DEFAULT_LINKED_KB = 10
 
 
 def cache_path():
@@ -68,6 +69,7 @@ class Cache(QObject):
         minutes=60,
         *,
         image_quality="Medium",
+        linked_kb=DEFAULT_LINKED_KB,
         torrent_storage=DEFAULT_STORAGE,
         memory_gib=DEFAULT_MEMORY_GIB,
         startup=None,
@@ -84,6 +86,7 @@ class Cache(QObject):
             self.torrent_folder = Path(path).with_suffix(".torrents")
         self.minutes = minutes
         self.image_quality = image_quality
+        self.linked_kb = linked_kb
         self.memory_gib = memory_gib
         if startup:
             startup.run(self.open_database, path)
@@ -124,6 +127,7 @@ class Cache(QObject):
                 site VARCHAR,id BIGINT,payload VARCHAR,fetched TIMESTAMP,PRIMARY KEY(site,id)
             );
             CREATE TABLE IF NOT EXISTS thumbnails (source VARCHAR PRIMARY KEY, data BLOB);
+            ALTER TABLE thumbnails ADD COLUMN IF NOT EXISTS original_size BIGINT;
             CREATE TABLE IF NOT EXISTS poster_hashes (source VARCHAR PRIMARY KEY, fingerprint BLOB);
             CREATE TABLE IF NOT EXISTS torrent_files (source VARCHAR PRIMARY KEY, data BLOB);
             CREATE TABLE IF NOT EXISTS torrents (
@@ -318,12 +322,15 @@ class Cache(QObject):
             return source, item, current, parsed if saved == current else None
 
     def thumbnail(self, url):
+        entry = self.image_entry(url)
+        if entry is not None:
+            return entry[0]
+
+    def image_entry(self, url):
         with self.cursor() as db:
-            row = db.execute(
-                "SELECT data FROM thumbnails WHERE source=?", [key(url)]
+            return db.execute(
+                "SELECT data,original_size FROM thumbnails WHERE source=?", [key(url)]
             ).fetchone()
-            if row:
-                return row[0]
 
     def thumbnails(self, urls):
         sources = {key(url): url for url in urls}
@@ -336,10 +343,11 @@ class Cache(QObject):
                 ).fetchall()
             }
 
-    def store_thumbnail(self, url, data):
+    def store_thumbnail(self, url, data, original_size=None):
         with self.cursor() as db, self.write_lock:
             db.execute(
-                "INSERT OR REPLACE INTO thumbnails VALUES (?,?)", [key(url), data]
+                "INSERT OR REPLACE INTO thumbnails VALUES (?,?,?)",
+                [key(url), data, original_size],
             )
             db.execute("DELETE FROM poster_hashes WHERE source=?", [key(url)])
         self.thumbnail_changed.emit(url)
@@ -685,8 +693,9 @@ class Cache(QObject):
     def cached_images(self, urls):
         with self.cursor() as db:
             rows = db.execute(
-                "SELECT url FROM (SELECT unnest(?) AS url) JOIN thumbnails ON source=sha256(url)",
-                [urls],
+                """SELECT url FROM (SELECT unnest(?) AS url) JOIN thumbnails ON source=sha256(url)
+                   WHERE ?=0 OR original_size IS NOT NULL""",
+                [urls, self.linked_kb],
             ).fetchall()
             return {url for (url,) in rows}
 

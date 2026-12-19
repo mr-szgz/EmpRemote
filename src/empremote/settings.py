@@ -99,6 +99,12 @@ class Settings(QWidget):
             "Lower quality uses less disk space."
         )
         ages.addRow("Image cache quality", self.image_quality)
+        self.linked_size = QSpinBox(minimum=0, maximum=2_097_151, suffix=" KB")
+        self.linked_size.setMaximumWidth(145)
+        self.linked_size.setToolTip(
+            "Uses the original linked image size (1 KB = 1,024 bytes). Set 0 to include all sizes. Covers are exempt."
+        )
+        ages.addRow("Minimum linked image size", self.linked_size)
         self.memory = QSpinBox(minimum=1, maximum=1024, suffix=" GiB")
         self.memory.setMaximumWidth(145)
         self.memory.setToolTip(
@@ -175,6 +181,7 @@ class Settings(QWidget):
         layout.addStretch()
         self.age.valueChanged.connect(self.changed)
         self.image_quality.currentTextChanged.connect(self.changed)
+        self.linked_size.valueChanged.connect(self.changed)
         self.memory.valueChanged.connect(self.changed)
         self.save_button.clicked.connect(self.save)
         self.reset_button.clicked.connect(self.reset)
@@ -249,6 +256,7 @@ class Settings(QWidget):
             self.downloads.text() != self.downloads_folder
             or self.age.value() != self.cache.minutes
             or self.image_quality.currentText() != self.cache.image_quality
+            or self.linked_size.value() != self.cache.linked_kb
             or self.memory.value() != self.cache.memory_gib
             or self.threads.value() != self.host.activity.threads
             or self.image_threads.value() != self.host.activity.image_threads
@@ -269,6 +277,7 @@ class Settings(QWidget):
         self.index_threads.setValue(self.host.activity.index_threads)
         self.age.setValue(self.cache.minutes)
         self.image_quality.setCurrentText(self.cache.image_quality)
+        self.linked_size.setValue(self.cache.linked_kb)
         self.memory.setValue(self.cache.memory_gib)
         self.changed()
 
@@ -281,6 +290,8 @@ class Settings(QWidget):
             self.host.settings.setValue("downloadsFolder", self.downloads_folder)
         self.cache.minutes = self.age.value()
         self.cache.image_quality = self.image_quality.currentText()
+        self.cache.linked_kb = self.linked_size.value()
+        self.host.settings.setValue("minimumLinkedKB", self.cache.linked_kb)
         self.host.settings.setValue("imageCacheQuality", self.cache.image_quality)
         self.host.settings.setValue("cacheMinutes", self.cache.minutes)
         if self.threads.value() != self.host.activity.threads:

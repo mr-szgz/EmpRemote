@@ -14,7 +14,7 @@ from empremote.cache import Cache, key
 def seed(db):
     db.execute("""
         CREATE INDEX idx_test ON thumbnails(source);
-        INSERT INTO thumbnails SELECT i::VARCHAR,repeat(md5(i::VARCHAR),3000)::BLOB FROM range(200) t(i);
+        INSERT INTO thumbnails (source,data) SELECT i::VARCHAR,repeat(md5(i::VARCHAR),3000)::BLOB FROM range(200) t(i);
         CHECKPOINT;
         DELETE FROM thumbnails WHERE source!='0';
         CHECKPOINT;
@@ -74,7 +74,10 @@ def test_rebuild_coordinates_writers(tmp_path):
     with ThreadPoolExecutor(2) as pool:
         with cache.cursor() as db:
             rebuild = pool.submit(maintenance.compact, cache, False, report=progress)
-            db.execute("insert into thumbnails values (?,?)", [key("early"), b"first"])
+            db.execute(
+                "insert into thumbnails (source,data) values (?,?)",
+                [key("early"), b"first"],
+            )
         assert started.wait(10)
         write = pool.submit(cache.store_thumbnail, "late", b"second")
         assert not write.done()

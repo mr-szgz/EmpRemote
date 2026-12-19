@@ -41,16 +41,20 @@ def encode_image(source, preset):
     return bytes(buffer.data())
 
 
-def image(cache, url, number, done, total, *, report):
+def image(cache, url, number, done, total, *, report, linked=False):
     with _downloads_lock:
         lock = _downloads.setdefault(url, Lock())
     with lock:
-        return read_image(cache, url, number, done, total, report)
+        return read_image(cache, url, number, done, total, report, linked)
 
 
-def read_image(cache, url, number, done, total, report):
-    data = cache.thumbnail(url)
-    if data is not None:
+def read_image(cache, url, number, done, total, report, linked):
+    entry = cache.image_entry(url)
+    minimum = cache.linked_kb * 1024 if linked else 0
+    if entry is not None and (not minimum or entry[1] is not None):
+        data, original_size = entry
+        if minimum and original_size < minimum:
+            return
         report(f"Cached thumbnail for torrent {number}", done + 1, total)
         return data, True
     sleep(0.5)
@@ -67,16 +71,19 @@ def read_image(cache, url, number, done, total, report):
             total,
         )
         return
+    received = len(data)
+    if linked and received < cache.linked_kb * 1024:
+        report(f"Skipped small linked image ({received:,} bytes)", done + 1, total)
+        return
     source = QImage.fromData(data)
     if source.isNull():
         report(f"Skipped invalid image for torrent {number}", done + 1, total)
         return
-    received = len(data)
     data = encode_image(source, cache.image_quality)
     report(
         f"HTTP {response.status} received {received:,} bytes, WebP {len(data):,} bytes",
         done + 1,
         total,
     )
-    cache.store_thumbnail(url, data)
+    cache.store_thumbnail(url, data, received)
     return data, False

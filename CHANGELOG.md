@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-19
+
+### Added
+
+- Added Fetch All Linked Images to every torrent grid. It includes filtered, offscreen and deferred torrents.
+- Added Minimum linked image size in Settings. The default is 10 KB. Set it to 0 KB to include all sizes. The cutoff uses original download sizes and leaves primary covers unchanged.
+
+### Changed
+
+- Limited Fetch Linked Images to the torrents selected when the batch starts. Both actions share progress and Stop controls.
+- Excluded undersized linked images from new cache writes, previews and gallery counts. With filtering enabled, older previews without a recorded original size are fetched again when requested.
+
 ## [0.35.0] - 2026-12-19
 
 ### Added

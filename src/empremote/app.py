@@ -47,7 +47,7 @@ from . import APP, NO_PROFILE, tracker
 from .activity import Activity
 from .background import BackgroundImages
 from .browser import SITE, login
-from .cache import DEFAULT_MEMORY_GIB, Cache, cache_path
+from .cache import DEFAULT_LINKED_KB, DEFAULT_MEMORY_GIB, Cache, cache_path
 from .grid import Browser, TorrentGrid, button
 from .jobs import Job
 from .related import Related
@@ -71,7 +71,7 @@ class Collage(TorrentGrid):
         self.row.addWidget(self.count_label)
         self.index_button = QPushButton("Fetch Details")
         self.footer.insertWidget(
-            self.footer.indexOf(self.linked_button) + 1, self.index_button
+            self.footer.indexOf(self.all_linked_button) + 1, self.index_button
         )
         self.index_button.clicked.connect(self.index_missing)
         self.index_job.finished.connect(self.update_index_button)
@@ -706,6 +706,7 @@ class Bookmarks(CachedGrid, TorrentGrid):
         self.remove_snatched_button.setEnabled(False)
         self.fetch_button.setEnabled(False)
         self.linked_button.setEnabled(False)
+        self.all_linked_button.setEnabled(False)
         self.window.connection.setEnabled(False)
         self.pages_job.start(
             title,
@@ -829,6 +830,9 @@ class Window(QMainWindow):
             ":memory:" if NO_PROFILE else cache_path(),
             self.settings.value("cacheMinutes", 60, type=int),
             image_quality=self.settings.value("imageCacheQuality", "Medium"),
+            linked_kb=self.settings.value(
+                "minimumLinkedKB", DEFAULT_LINKED_KB, type=int
+            ),
             torrent_storage=self.settings.value("torrentStorage", DEFAULT_STORAGE),
             memory_gib=self.settings.value(
                 "cacheMemoryGiB", DEFAULT_MEMORY_GIB, type=int

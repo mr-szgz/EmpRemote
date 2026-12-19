@@ -283,3 +283,30 @@ def test_partial_migration_resumes_offline(tmp_path, monkeypatch):
     assert not db.migration_needed()
     assert {k: db.torrent_by_key(k) for k in data} == data
     db.db.close()
+
+
+def test_linked_size_preferences(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "cache_path", lambda: tmp_path / "linked.duckdb")
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "linked.ini"), QSettings.IniFormat),
+    )
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    w = app.Window()
+    qtbot.addWidget(w)
+    prefs = w.preferences
+    assert prefs.linked_size.text() == "10 KB"
+    prefs.linked_size.setValue(21)
+    assert prefs.save_button.isEnabled()
+    prefs.reset_button.click()
+    assert prefs.linked_size.value() == 10
+    prefs.linked_size.setValue(0)
+    prefs.save_button.click()
+    assert w.cache.linked_kb == 0
+    w.close()
+    second = app.Window()
+    qtbot.addWidget(second)
+    assert second.cache.linked_kb == second.preferences.linked_size.value() == 0

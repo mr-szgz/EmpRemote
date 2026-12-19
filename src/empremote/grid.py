@@ -737,8 +737,12 @@ class TorrentGrid(Browser):
         self.selection()
         self.fetch_button = button(self.footer, "Fetch Images", self.fetch_images)
         self.linked_button = button(
-            self.footer, "Fetch Linked Images", self.fetch_linked
+            self.footer, "Fetch Linked Images", lambda: self.fetch_linked(False)
         )
+        self.all_linked_button = button(
+            self.footer, "Fetch All Linked Images", lambda: self.fetch_linked(True)
+        )
+        self.view.itemSelectionChanged.connect(self.update_fetch_button)
         self.linked_job = Job(
             self, window.activity, background=True, pool=window.activity.linked_pool
         )
@@ -1078,7 +1082,9 @@ class TorrentGrid(Browser):
     def update_fetch_button(self):
         available = self.toolbar.isEnabledTo(self) and self.total_rows() > 0
         self.fetch_button.setEnabled(available and not self.view.loader.isActive())
-        self.linked_button.setEnabled(available and not self.linked_job.isActive())
+        ready = available and not self.linked_job.isActive()
+        self.linked_button.setEnabled(ready and bool(self.view.selectedItems()))
+        self.all_linked_button.setEnabled(ready)
 
     def images_finished(self):
         # A replacement grid can finish its cache check while old requests drain.
@@ -1145,14 +1151,17 @@ class TorrentGrid(Browser):
         if self.cover_queue:
             self.start_images()
 
-    def fetch_linked(self):
-        rows = (
-            list(self.deferred.values())
-            if self.deferred
-            else [item.data(Qt.UserRole) for item in self.view.tracker_order]
-        )
+    def fetch_linked(self, whole_grid):
+        if whole_grid:
+            rows = (
+                list(self.deferred.values())
+                if self.deferred
+                else [item.data(Qt.UserRole) for item in self.view.tracker_order]
+            )
+        else:
+            rows = self.selected()
         self.linked_job.start(
-            "Fetch Linked Images",
+            "Fetch All Linked Images" if whole_grid else "Fetch Linked Images",
             partial(fetch_linked_images, self.window.cache, self.window.site(), rows),
             None,
         )

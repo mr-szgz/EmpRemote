@@ -234,6 +234,9 @@ def window(qtbot, monkeypatch, tmp_path):
     win.show()
     qtbot.waitUntil(lambda: not win.activity.active)
     win.details.delay.setInterval(5)
+    # These UI fixtures use tiny PPM files.
+    win.preferences.linked_size.setValue(0)
+    win.preferences.save()
     data = details.Details(
         17,
         "Demo",
@@ -409,9 +412,9 @@ def test_linked_batch_and_gallery_reuse(window, qtbot, monkeypatch):
     monkeypatch.setattr(gallery, "scan_links", scan)
     monkeypatch.setattr(images, "urlopen", request)
     monkeypatch.setattr(images, "sleep", Mock())
-    page.linked_button.click()
+    page.all_linked_button.click()
     qtbot.waitUntil(started.is_set)
-    assert window.activity.active[page.linked_job].name == "Fetch Linked Images"
+    assert window.activity.active[page.linked_job].name == "Fetch All Linked Images"
     assert not page.linked_button.isEnabled() and page.fetch_button.isEnabled()
     assert window.tabs.isEnabled()
     page.view.numbers[30].setSelected(True)
@@ -421,7 +424,7 @@ def test_linked_batch_and_gallery_reuse(window, qtbot, monkeypatch):
     urls = [f"{SITE}/extra-{n}.jpg" for n in (30, 31)]
     assert [call.args[0] for call in request.call_args_list] == urls
     assert scan.call_count == 2
-    page.linked_button.click()
+    page.all_linked_button.click()
     qtbot.waitUntil(lambda: not page.linked_job.isActive())
     dock = window.details
     for n, url in zip((30, 31), urls, strict=True):
@@ -508,7 +511,7 @@ def test_linked_batch_stop_and_deferred_scope(window, qtbot, monkeypatch):
         return Mock(cover=None, links=[])
 
     monkeypatch.setattr(gallery, "lookup", lookup)
-    page.linked_button.click()
+    page.all_linked_button.click()
     qtbot.waitUntil(started.is_set)
     control = next(
         row for row in window.activity.controls if row.key is page.linked_job
@@ -518,7 +521,7 @@ def test_linked_batch_stop_and_deferred_scope(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not page.linked_job.isActive())
     assert seen == [100]
     seen.clear()
-    page.linked_button.click()
+    page.all_linked_button.click()
     qtbot.waitUntil(lambda: not page.linked_job.isActive(), timeout=10000)
     assert seen == list(range(100, 240))
     assert 239 not in page.view.numbers
@@ -2997,8 +3000,8 @@ def test_partial_scan_and_preview_continue(window, qtbot, monkeypatch):
     dock.scan_links()
     qtbot.waitUntil(lambda: not window.activity.active)
     assert window.cache.previews(links) is None
-    assert dock.properties.images.child(0).icon(1).isNull()
-    assert not dock.properties.images.child(1).icon(1).isNull()
+    assert dock.properties.images.childCount() == 1
+    assert not dock.properties.images.child(0).icon(1).isNull()
     assert "Failed" not in window.activity.log.toPlainText()
 
 
@@ -3704,3 +3707,98 @@ def test_torrent_storage_and_offline_migration(tmp_path, monkeypatch):
     assert not list(cache.torrent_folder.iterdir())
     assert not cache.migration_needed()
     cache.db.close()
+
+
+def test_linked_selection_snapshot(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import grid
+
+    page = window.by_kind("Search")
+    page.add_rows(grid_listing(window, [31, 32, 33, 40]).rows, index_missing=False)
+    page.title_filter.setText("3")
+    assert page.view.numbers[40].isHidden()
+    assert not page.linked_button.isEnabled() and page.all_linked_button.isEnabled()
+    assert (
+        page.footer.indexOf(page.all_linked_button)
+        == page.footer.indexOf(page.linked_button) + 1
+    )
+    started, release = Event(), Event()
+    seen = []
+
+    def batch(cache, site, rows, *, report):
+        started.set()
+        release.wait(5)
+        seen.append({r.number for r in rows})
+
+    monkeypatch.setattr(grid, "fetch_linked_images", batch)
+    for n in (31, 32):
+        page.view.numbers[n].setSelected(True)
+    page.linked_button.click()
+    qtbot.waitUntil(started.is_set)
+    page.view.clearSelection()
+    page.view.numbers[33].setSelected(True)
+    assert not page.linked_button.isEnabled() and not page.all_linked_button.isEnabled()
+    release.set()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    page.linked_button.click()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    page.view.clearSelection()
+    assert not page.linked_button.isEnabled()
+    page.all_linked_button.click()
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    assert seen == [{31, 32}, {33}, {31, 32, 33, 40}]
+
+
+def test_linked_cutoff_and_gallery(window, qtbot, monkeypatch):
+    from empremote import gallery, images
+
+    prefs = window.preferences
+    prefs.linked_size.setValue(10)
+    prefs.save()
+    cache = window.cache
+    cache.clear("thumbnails", report=Mock())
+    cover = SITE + "/cover"
+    links = [SITE + "/image.jpg"]
+    urls = [SITE + f"/{n}.jpg" for n in (10239, 10240, 10241)]
+    cache.store_previews(links, urls)
+    sizes = dict(zip(urls, [10239, 10240, 10241]))
+    sizes[cover] = 25
+
+    def download(url, timeout):
+        data = b"P6\n1 1\n255\nabc".ljust(sizes[url], b" ")
+        return nullcontext(Mock(status=200, read=lambda: data))
+
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(images, "urlopen", download)
+    monkeypatch.setattr(gallery, "scan_links", lambda links, *, report: (urls, 0))
+    window.open_torrent(17)
+    dock = window.details
+    tab = window.tabs.currentWidget()
+
+    def complete():
+        return (
+            dock.data is not None
+            and dock.preview_job is None
+            and not dock.loader.isActive()
+        )
+
+    qtbot.waitUntil(complete)
+    assert cache.thumbnail(urls[0]) is None
+    assert [cache.image_entry(url)[1] for url in urls[1:]] == [10240, 10241]
+    assert len(cache.thumbnail(urls[1])) < 10240
+    assert tab.gallery.count() == dock.properties.images.childCount() == 2
+    assert dock.cover.urls == set(urls[1:])
+    assert len(dock.cover.frames) == 3
+    prefs.linked_size.setValue(11)
+    prefs.save()
+    tab.scan.click()
+    qtbot.waitUntil(complete)
+    assert dock.properties.images is None and tab.gallery.count() == 0
+    assert dock.cover.navigation.isHidden() and len(dock.cover.frames) == 1
+    assert cache.image_entry(cover)[1] == 25
+    prefs.linked_size.setValue(0)
+    prefs.save()
+    tab.scan.click()
+    qtbot.waitUntil(complete)
+    assert tab.gallery.count() == 3 and len(dock.cover.frames) == 4
