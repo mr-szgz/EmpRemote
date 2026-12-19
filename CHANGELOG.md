@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed the Index Details button to Fetch Details in torrent grids.
+
 ## [0.23.0] - 2026-12-19
 
 ### Changed

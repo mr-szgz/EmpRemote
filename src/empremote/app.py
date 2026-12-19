@@ -64,7 +64,7 @@ class Collage(TorrentGrid):
         self.row.addStretch()
         self.count_label = QLabel()
         self.row.addWidget(self.count_label)
-        self.index_button = QPushButton("Index Details")
+        self.index_button = QPushButton("Fetch Details")
         self.footer.insertWidget(4, self.index_button)
         self.index_button.clicked.connect(self.index_missing)
         self.index_job.finished.connect(self.update_index_button)
