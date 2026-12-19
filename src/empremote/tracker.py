@@ -26,19 +26,36 @@ def links(page):
     }
 
 
+def tracker_status(download, *, snatched=False):
+    title = download.get("title")
+    snatched = snatched or title in (
+        "Previously Snatched Torrent",
+        "Currently Seeding Torrent",
+    )
+    grabbed = snatched or title in (
+        "Previously Grabbed Torrent File",
+        "Currently Leeching Torrent",
+    )
+    return snatched, grabbed
+
+
 def bookmarks(page):
     rows = []
     for card in page.select(".torrent_grid__torrent"):
         cover = re.search(r"url\((.*?)\)", card.select_one(".torrent__cover")["style"])[
             1
         ].strip("'\"")
+        download = card.select_one('a[href^="/torrents.php?action=download&"]')
+        snatched, grabbed = tracker_status(
+            download, snatched=card.select_one(".snatched") is not None
+        )
         rows.append(
             Torrent(
                 card.h3.get_text(strip=True),
                 card.select_one(".torrent__size").get_text(strip=True),
                 card.select_one(".seeders").get_text(strip=True),
                 card.select_one(".leechers").get_text(strip=True),
-                card.select_one('a[href^="/torrents.php?action=download&"]')["href"],
+                download["href"],
                 cover,
                 json.loads(
                     card.select_one('[data-action="unbookmark"]')[
@@ -46,9 +63,8 @@ def bookmarks(page):
                     ]
                 )["id"],
                 card.select_one(".time").get_text(strip=True),
-                snatched=card.select_one(".snatched") is not None,
-                grabbed=card.select_one('a[title="Previously Grabbed Torrent File"]')
-                is not None,
+                snatched=snatched,
+                grabbed=grabbed,
             )
         )
     return rows
@@ -65,6 +81,7 @@ def table_torrent(row):
         'a[title="Previously Snatched Torrent"], a[title="Currently Seeding Torrent"], '
         'a[title="Currently Leeching Torrent"]'
     )
+    snatched, grabbed = tracker_status(download)
     cells = row.select("td")
     return Torrent(
         title.get_text(strip=True),
@@ -75,8 +92,8 @@ def table_torrent(row):
         "",
         int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
         row.select_one("td.nobr .time").get_text(strip=True),
-        grabbed=download["title"] == "Previously Grabbed Torrent File",
-        snatched=download["title"] == "Previously Snatched Torrent",
+        grabbed=grabbed,
+        snatched=snatched,
     )
 
 
@@ -427,6 +444,8 @@ def torrent_bytes(cache, site, number, source, item, report):
             report(f"Skipped invalid torrent {number}")
             return
         cache.store_torrent_by_key(source, data)
+        cache.mark_grabbed(site, number)
+        item.grabbed = True
         report(f"HTTP {response.status_code} received {len(data):,} bytes")
         return data, False
 

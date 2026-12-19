@@ -569,6 +569,7 @@ class TorrentGrid(Browser):
             ["All Torrents", "Snatched", "Grabbed", "Bookmarked"]
         )
         self.status_filter.currentIndexChanged.connect(self.filter_rows)
+        window.cache.statuses_changed.connect(self.update_statuses)
         window.bookmarks_changed.connect(self.refresh_bookmarked)
         self.sort_order = QComboBox()
         self.sort_order.setAccessibleName("Sort torrents")
@@ -788,6 +789,34 @@ class TorrentGrid(Browser):
     def filter_titles(self, text):
         self.title_query = text.strip().casefold()
         self.filter_rows()
+
+    def update_statuses(self, site, statuses):
+        if site != self.window.site():
+            return
+        reorder = False
+        for number, (snatched, grabbed) in statuses.items():
+            item = self.view.numbers.get(number)
+            if number in self.deferred:
+                row = self.deferred[number]
+            elif item is not None:
+                row = item.data(Qt.UserRole)
+            else:
+                continue
+            if snatched is None:
+                snatched = row.snatched
+            if grabbed is None:
+                grabbed = row.grabbed
+            if (snatched, grabbed) == (row.snatched, row.grabbed):
+                continue
+            updated = replace(row, snatched=snatched, grabbed=grabbed)
+            if number in self.deferred:
+                self.deferred[number] = updated
+                reorder = True
+            if item is not None:
+                item.setData(Qt.UserRole, updated)
+                self.filter_item(number)
+        if reorder:
+            self.order_deferred()
 
     def refresh_bookmarked(self):
         if self.status_filter.currentText() == "Bookmarked":

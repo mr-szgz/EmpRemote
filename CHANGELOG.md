@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Resized and compressed newly cached images as WebP and logged the original and compressed sizes.
 
+### Fixed
+
+- Marked torrents as grabbed after successful `.torrent` downloads, including background indexing.
+- Counted seeding and previously snatched torrents as both grabbed and snatched, and leeching torrents as grabbed.
+- Kept Grabbed and Snatched filters and open torrent properties in sync across grids.
+
 ## [0.19.0] - 2026-12-19
 
 ### Changed

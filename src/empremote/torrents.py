@@ -472,6 +472,7 @@ class DetailDock(QDockWidget):
         self.content.addWidget(self.cover)
         self.properties = PropertyList(window.cache, window.settings)
         window.bookmarks_changed.connect(self.update_bookmark)
+        window.cache.statuses_changed.connect(self.update_statuses)
         self.preview_job = None
         self.previews_started = False
         self.content.addWidget(self.properties)
@@ -533,12 +534,28 @@ class DetailDock(QDockWidget):
         self.load_cover()
         self.load_previews()
 
+    def update_statuses(self, site, statuses):
+        if (
+            site != self.window.site()
+            or self.number not in statuses
+            or self.data is None
+        ):
+            return
+        snatched, grabbed = statuses[self.number]
+        if snatched is not None:
+            self.update_property("Snatched", snatched)
+        if grabbed is not None:
+            self.update_property("Grabbed", grabbed)
+
     def update_bookmark(self):
         if self.data is None:
             return
-        value = STATUS_LABELS[self.window.is_bookmarked(self.data.number)]
-        self.data.properties["Bookmarked"] = value
-        item = self.properties.findItems("Bookmarked", Qt.MatchExactly)[0]
+        self.update_property("Bookmarked", self.window.is_bookmarked(self.data.number))
+
+    def update_property(self, label, status):
+        value = STATUS_LABELS[status]
+        self.data.properties[label] = value
+        item = self.properties.findItems(label, Qt.MatchExactly)[0]
         item.setText(1, value)
         item.setToolTip(1, value)
 

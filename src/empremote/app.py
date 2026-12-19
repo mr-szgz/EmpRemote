@@ -253,12 +253,12 @@ class CachedGrid:
                 for number, snatched, grabbed in cache.source_statuses(site, numbers)
             }
             for row in rows:
-                if (
-                    row.number in statuses
-                    and row.snatched is None
-                    and row.grabbed is None
-                ):
-                    row.snatched, row.grabbed = statuses[row.number]
+                if row.number in statuses:
+                    snatched, grabbed = statuses[row.number]
+                    if snatched is not None:
+                        row.snatched = snatched
+                    if grabbed is not None:
+                        row.grabbed = grabbed
             return listing, details
 
         def restored(result):
@@ -500,8 +500,10 @@ class Bookmarks(CachedGrid, TorrentGrid):
             return
         previous = self.listing.rows if self.listing else []
         added = len(listing.rows) - len(previous)
+        # Other grids can update tracker status between bookmark scans.
+        current = (self.view.numbers[row.number].data(Qt.UserRole) for row in previous)
         changes = [
-            (old, row) for old, row in zip(previous, listing.rows[added:]) if old != row
+            (old, row) for old, row in zip(current, listing.rows[added:]) if old != row
         ]
         if added < streamed or any(
             replace(old, grabbed=row.grabbed, snatched=row.snatched) != row

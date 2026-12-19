@@ -44,6 +44,7 @@ CACHES = {
 
 class Cache(QObject):
     sources_changed = Signal()
+    statuses_changed = Signal(str, object)
 
     def __init__(
         self,
@@ -134,6 +135,13 @@ class Cache(QObject):
                 ],
             )
 
+        statuses = {
+            number: (row.snatched, row.grabbed)
+            for number, row in sources.items()
+            if row.snatched is not None or row.grabbed is not None
+        }
+        if statuses:
+            self.statuses_changed.emit(site, statuses)
         self.sources_changed.emit()
 
     def missing_covers(self, site, *, report):
@@ -166,6 +174,18 @@ class Cache(QObject):
                     [site, numbers],
                 ).fetchall()
             }
+
+    def mark_grabbed(self, site, number):
+        with self.write_lock, self.db.cursor() as db:
+            db.execute(
+                """
+                UPDATE torrent_sources SET payload = json_merge_patch(
+                    payload, '{"grabbed":true}'
+                ) WHERE site=? AND id=?
+                """,
+                [site, number],
+            )
+        self.statuses_changed.emit(site, {number: (None, True)})
 
     def source_statuses(self, site, numbers):
         with self.db.cursor() as db:

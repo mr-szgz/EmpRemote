@@ -75,7 +75,7 @@ def test_snatched_refresh_and_cleanup(monkeypatch):
     ]
     result = tracker.scan_bookmarks(SITE, cache, Mock(), report=Mock())
     assert [(r.number, r.snatched) for r in result.rows] == [(124, False), (123, True)]
-    assert [r.grabbed for r in result.rows] == [True, False]
+    assert [r.grabbed for r in result.rows] == [True, True]
     result = tracker.remove_snatched(SITE, cache, report=Mock())
     client.post.assert_called_once_with(
         SITE + "/bookmarks.php",
@@ -269,8 +269,13 @@ def test_search():
     link = soup.select_one('a[title="Download Torrent"]')
     link["title"] = "Previously Grabbed Torrent File"
     assert tracker.search_results(soup)[0].grabbed
-    link["title"] = "Previously Snatched Torrent"
-    assert tracker.search_results(soup)[0].snatched
+    for title in ("Previously Snatched Torrent", "Currently Seeding Torrent"):
+        link["title"] = title
+        row = tracker.search_results(soup)[0]
+        assert row.snatched and row.grabbed
+    link["title"] = "Currently Leeching Torrent"
+    row = tracker.search_results(soup)[0]
+    assert row.grabbed and not row.snatched
 
 
 def test_collages():

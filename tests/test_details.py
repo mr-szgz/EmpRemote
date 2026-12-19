@@ -33,13 +33,15 @@ def test_lookup(monkeypatch, tmp_path):
     data = details.lookup(cache, SITE, number, report=Mock())
     assert data.title == "Demo Unicode ✓"
     assert data.properties["Seeders"] == "12"
+    assert data.properties["Grabbed"] == "Yes"
+    assert data.properties["Snatched"] == "Unknown"
     cache.clear("details", report=Mock())
     assert details.lookup(cache, SITE, number, report=Mock()) == data
     client.get.assert_called_once_with(
         SITE + item.download, timeout=30, allow_redirects=False
     )
     client.post.assert_not_called()
-    assert cache.history(SITE) == [(17, data.title, True, None, None, False, 1, 2)]
+    assert cache.history(SITE) == [(17, data.title, True, True, None, False, 1, 2)]
 
 
 def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
@@ -436,6 +438,9 @@ def test_tracker_status_in_details(window, qtbot):
     tree = window.details.properties
     assert tree.findItems("Grabbed", Qt.MatchExactly)[0].text(1) == "Yes"
     assert tree.findItems("Snatched", Qt.MatchExactly)[0].text(1) == "No"
+    row.snatched = True
+    window.cache.store_sources(window.site(), [row])
+    assert tree.findItems("Snatched", Qt.MatchExactly)[0].text(1) == "Yes"
 
 
 def test_open_without_cover(window, qtbot):
@@ -587,7 +592,7 @@ def test_index_reuses_torrent_and_manual_download(tmp_path, monkeypatch):
         "Leechers": "3",
         "Tags": ["parallel", "demo"],
         "Uploaded": "Today",
-        "Grabbed": "Unknown",
+        "Grabbed": "Yes",
         "Snatched": "Unknown",
     }
     assert data.files == [["Folder/sub/demo.mp4", "1.00 KiB"]]
@@ -736,8 +741,12 @@ def test_parallel_detail_index(window, qtbot, monkeypatch):
         window.preferences.index_threads.setValue(3)
         window.preferences.save()
         assert dock.index_pool_size == 2
+        page.status_filter.setCurrentText("Grabbed")
+        assert page.view.numbers[22].isHidden()
         gates[22].set()
         qtbot.waitUntil(lambda: page.index_position == 1, timeout=5000)
+        assert not page.view.numbers[22].isHidden()
+        assert page.view.numbers[21].isHidden()
         assert page.tags.index["parallel"] == {22}
         assert dock.progress.value() == 1
         gates[21].set()
@@ -877,6 +886,54 @@ def test_grid_status_filter(window, page_index):
     assert not visible()
     page.status_filter.setCurrentText("All Torrents")
     assert visible() == {30, 31, 32}
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_grid_status_tracks_other_grid_updates(window, deferred):
+    bookmarks, _, search, _ = window.pages
+    listing = grid_listing(window, [17])
+    listing.rows[0].snatched = True
+    listing.rows[0].grabbed = False
+    if deferred:
+        bookmarks.render(listing, cached_details={})
+    else:
+        bookmarks.scanned(listing, index_missing=False)
+    bookmarks.status_filter.setCurrentText("Snatched")
+    item = bookmarks.view.numbers[17]
+    assert not item.isHidden()
+    item.setSelected(True)
+
+    updated = grid_listing(window, [17]).rows
+    updated[0].snatched = False
+    updated[0].grabbed = True
+    search.add_rows(updated, index_missing=False)
+    assert item.isHidden()
+    assert not item.isSelected()
+    bookmarks.status_filter.setCurrentText("Grabbed")
+    assert not item.isHidden()
+    _, source = window.cache.torrent_source(window.site(), 17)
+    assert item.data(Qt.UserRole) == source
+
+    bookmarks.scanned(listing, index_missing=False)
+    assert item.isHidden()
+    assert search.view.numbers[17].data(Qt.UserRole).snatched
+    bookmarks.status_filter.setCurrentText("Snatched")
+    assert not item.isHidden()
+
+
+def test_restored_bookmarks_keep_download_status(window, qtbot):
+    site = window.site()
+    rows = grid_listing(window, [17]).rows
+    rows[0].grabbed = rows[0].snatched = False
+    window.cache.store_bookmarks(tracker.urlsplit(site).hostname + "/1", rows)
+    window.cache.store_sources(site, rows)
+    window.cache.mark_grabbed(site, 17)
+    page = window.pages[0]
+    page.restore()
+    qtbot.waitUntil(lambda: 17 in page.view.numbers)
+    page.status_filter.setCurrentText("Grabbed")
+    assert not page.view.numbers[17].isHidden()
+    assert window.cache.source_statuses(site, [17]) == [(17, False, True)]
 
 
 def test_bookmark_action_does_not_build_unopened_grid(window):
