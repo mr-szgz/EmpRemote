@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import distribution, version
@@ -9,12 +10,14 @@ from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QStyle,
     QSystemTrayIcon,
@@ -184,12 +187,30 @@ class Bookmarks(TorrentGrid):
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(lambda: self.refresh(index_missing=False))
         self.footer.insertWidget(3, self.refresh_button)
+        self.remove_snatched_button = button(
+            self.footer, "Remove Snatched", self.remove_snatched
+        )
+        self.hide_snatched = QCheckBox("Hide Snatched")
+        self.hide_snatched.setChecked(
+            window.settings.value("hideSnatched", True, type=bool)
+        )
+        self.hide_snatched.toggled.connect(self.filter_rows)
+        row.addWidget(self.hide_snatched)
+        self.hide_grabbed = QCheckBox("Hide Grabbed")
+        self.hide_grabbed.setChecked(
+            window.settings.value("hideGrabbed", False, type=bool)
+        )
+        self.hide_grabbed.toggled.connect(self.filter_rows)
+        row.addWidget(self.hide_grabbed)
         row.addStretch()
         self.count_label = QLabel()
         row.addWidget(self.count_label)
         self.pages_job = Job(self.toolbar, window.activity)
         self.page_received.connect(self.show_batch)
         self.pages_job.finished.connect(lambda: self.refresh_button.setEnabled(True))
+        self.pages_job.finished.connect(
+            lambda: self.remove_snatched_button.setEnabled(True)
+        )
         self.pages_job.finished.connect(self.update_fetch_button)
         self.pages_job.finished.connect(self.update_count)
         self.pages_job.finished.connect(lambda: window.connection.setEnabled(True))
@@ -229,7 +250,13 @@ class Bookmarks(TorrentGrid):
             return
         previous = self.listing.rows if self.listing else []
         added = len(listing.rows) - len(previous)
-        if added < streamed or listing.rows[added:] != previous:
+        changes = [
+            (old, row) for old, row in zip(previous, listing.rows[added:]) if old != row
+        ]
+        if added < streamed or any(
+            replace(old, grabbed=row.grabbed, snatched=row.snatched) != row
+            for old, row in changes
+        ):
             # Removing a favourite changes row positions without making the
             # remaining bookmarks new downloads.
             existing = set(self.view.numbers)
@@ -244,6 +271,10 @@ class Bookmarks(TorrentGrid):
                 )
             self.update_count()
             return
+        self.window.cache.store_sources(self.window.site(), [row for _, row in changes])
+        for _, row in changes:
+            self.view.numbers[row.number].setData(Qt.UserRole, row)
+            self.filter_item(row.number)
         self.listing = listing
         if added > streamed:
             self.add_rows(
@@ -254,13 +285,44 @@ class Bookmarks(TorrentGrid):
             )
         self.update_count()
 
-    def refresh(self, *, index_missing=True):
+    def matches(self, torrent):
+        return (
+            not (self.hide_snatched.isChecked() and torrent.snatched)
+            and not (self.hide_grabbed.isChecked() and torrent.grabbed)
+            and super().matches(torrent)
+        )
+
+    def start_scan(self, title, operation, index_missing):
         self.index_scan = index_missing
         self.streamed = 0
         self.refresh_button.setEnabled(False)
+        self.remove_snatched_button.setEnabled(False)
         self.fetch_button.setEnabled(False)
         self.window.connection.setEnabled(False)
         self.pages_job.start(
+            title,
+            operation,
+            lambda listing: self.scanned(listing, self.streamed, self.index_scan),
+        )
+
+    def remove_snatched(self):
+        if (
+            QMessageBox.question(
+                self,
+                APP,
+                "Remove snatched bookmarks across all pages?",
+                defaultButton=QMessageBox.No,
+            )
+            == QMessageBox.Yes
+        ):
+            self.start_scan(
+                self.remove_snatched_button.text(),
+                partial(tracker.remove_snatched, self.window.site(), self.window.cache),
+                index_missing=False,
+            )
+
+    def refresh(self, *, index_missing=True):
+        self.start_scan(
             "Scan bookmarks",
             partial(
                 tracker.scan_bookmarks,
@@ -268,7 +330,7 @@ class Bookmarks(TorrentGrid):
                 self.window.cache,
                 self.page_received.emit,
             ),
-            lambda listing: self.scanned(listing, self.streamed, self.index_scan),
+            index_missing,
         )
 
     def show_rows(self, listing):
@@ -349,6 +411,13 @@ class Window(QMainWindow):
         self.tabs.addTab(self.status_page, "Status")
         self.pages = []
         for page in (Bookmarks(self), Collages(self), Search(self)):
+            if self.settings.contains(f"grids/{page.kind}/layout"):
+                page.layout_mode.setCurrentIndex(
+                    self.settings.value(f"grids/{page.kind}/layout", type=int)
+                )
+                page.sort_order.setCurrentIndex(
+                    self.settings.value(f"grids/{page.kind}/sort", type=int)
+                )
             self.pages.append(page)
             self.tabs.addTab(page, page.kind)
         self.torrents = Torrents(self)
@@ -440,6 +509,15 @@ class Window(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("layout", self.saveState())
         self.settings.setValue("searchMode", self.pages[2].field.currentIndex())
+        self.settings.setValue("hideSnatched", self.pages[0].hide_snatched.isChecked())
+        self.settings.setValue("hideGrabbed", self.pages[0].hide_grabbed.isChecked())
+        for page in self.pages:
+            self.settings.setValue(
+                f"grids/{page.kind}/layout", page.layout_mode.currentIndex()
+            )
+            self.settings.setValue(
+                f"grids/{page.kind}/sort", page.sort_order.currentIndex()
+            )
         order = [page.kind for page in self.tab_widgets() if page.kind != "Collage"]
         self.settings.setValue("tabOrder", order)
         active = self.tabs.currentWidget().kind
@@ -447,6 +525,9 @@ class Window(QMainWindow):
             "activeTab", "Collages" if active == "Collage" else active
         )
         self.settings.setValue("detailsLayout", self.details.content.saveState())
+        self.settings.setValue(
+            "torrentsHeader", self.torrents.view.header().saveState()
+        )
         self.settings.setValue("site", self.host.currentText().strip().rstrip("/"))
         self.settings.sync()
         super().closeEvent(event)

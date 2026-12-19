@@ -613,14 +613,8 @@ class TorrentGrid(Browser):
         if index_missing:
             self.queue_covers(added)
             self.index_numbers.extend(n for n in added if n not in self.tags.indexed)
-        if (
-            self.title_query
-            or self.size_filter.selected
-            or self.tags.included
-            or self.tags.excluded
-        ):
-            for number in added:
-                self.filter_item(number)
+        for number in added:
+            self.filter_item(number)
         if self.sort_order.currentIndex():
             self.sort_rows()
         if self.index_numbers and self.isVisible():
@@ -634,14 +628,16 @@ class TorrentGrid(Browser):
         self.title_query = text.strip().casefold()
         self.filter_rows()
 
+    def matches(self, torrent):
+        return (
+            self.tags.matches(torrent.number)
+            and self.size_filter.matches(torrent)
+            and self.title_query in torrent.title.casefold()
+        )
+
     def filter_item(self, number):
         item = self.view.numbers[number]
-        torrent = item.data(Qt.UserRole)
-        hidden = (
-            not self.tags.matches(number)
-            or not self.size_filter.matches(torrent)
-            or self.title_query not in torrent.title.casefold()
-        )
+        hidden = not self.matches(item.data(Qt.UserRole))
         if hidden and item.isSelected():
             item.setSelected(False)
         item.setHidden(hidden)

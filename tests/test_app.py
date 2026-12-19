@@ -47,7 +47,45 @@ def test_previously_grabbed_bookmark():
     ).replace(b"?page=2", b"?page=3")
     page, _ = tracker.read_page(client, url, "Bookmarks", Mock())
     assert page.rows[0].download == "/torrents.php?action=download&id=123"
+    assert not page.rows[0].snatched
+    assert page.rows[0].grabbed
     assert page.pages["Next >"] == "/bookmarks.php?page=3"
+
+
+def test_snatched_refresh_and_cleanup(monkeypatch):
+    client = Mock()
+    cache = app.Cache(app.cache_path())
+    page = listing(client, cache)
+    cache.store_bookmarks("other.invalid/1", page.rows)
+    cache.store_bookmarks(page.account, [replace(page.rows[0], number=999)])
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    last = HTML.split(b'<a href="/bookmarks.php')[0] + b"</div>"
+    snatched = last.replace(b"</a>\n<i", b'<i class="snatched"></i></a>\n<i')
+    grabbed = HTML.replace(b"123", b"124").replace(
+        b"Download Torrent", b"Previously Grabbed Torrent File"
+    )
+    form = b"""<form action="bookmarks.php"><input name="auth" value="token">
+    <input name="action" value="remove_snatched"><input name="userid" value="1">
+    <input type="submit" value="Remove Snatched"></form>"""
+    client.get.side_effect = [
+        Mock(url=page.url, content=grabbed),
+        Mock(url=SITE + "/bookmarks.php?page=2", content=snatched),
+        Mock(url=page.url, content=form),
+        Mock(url=page.url, content=last.replace(b"123", b"124")),
+    ]
+    result = tracker.scan_bookmarks(SITE, cache, Mock(), report=Mock())
+    assert [(r.number, r.snatched) for r in result.rows] == [(124, False), (123, True)]
+    assert [r.grabbed for r in result.rows] == [True, False]
+    result = tracker.remove_snatched(SITE, cache, report=Mock())
+    client.post.assert_called_once_with(
+        SITE + "/bookmarks.php",
+        data={"auth": "token", "action": "remove_snatched", "userid": "1"},
+        headers={"Referer": page.url},
+        timeout=30,
+    )
+    assert [r.number for r in result.rows] == [124]
+    assert cache.bookmark_rows("other.invalid") == page.rows
 
 
 def test_grid(qtbot, monkeypatch, tmp_path):
@@ -66,8 +104,11 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     window.show()
     qtbot.waitUntil(lambda: window.tabs.widget(0).table.topLevelItemCount() == 1)
     data = listing(Mock(), window.cache)
+    data.rows[0].grabbed = True
     data.rows.append(
-        tracker.Torrent("Another", "1 GiB", "2", "1", "/download", "", 124)
+        tracker.Torrent(
+            "Another", "1 GiB", "2", "1", "/download", "", 124, snatched=True
+        )
     )
     page = window.pages[0]
     page.render(data)
@@ -87,6 +128,29 @@ def test_grid(qtbot, monkeypatch, tmp_path):
         "Download to Folder",
         "Refresh",
     ]
+    assert (
+        page.footer.itemAt(page.footer.count() - 1).widget()
+        is page.remove_snatched_button
+    )
+    assert page.hide_snatched.isChecked()
+    assert not page.hide_grabbed.isChecked()
+    assert not page.view.numbers[123].isHidden()
+    page.hide_grabbed.click()
+    assert page.view.numbers[123].isHidden()
+    assert page.view.numbers[124].isHidden()
+    page.hide_grabbed.click()
+    assert not page.view.numbers[123].isHidden()
+    assert page.view.numbers[124].isHidden()
+    page.title_filter.setText("Example")
+    page.hide_snatched.click()
+    assert page.view.numbers[124].isHidden()
+    page.scanned(
+        replace(data, rows=[replace(data.rows[0], grabbed=False), data.rows[1]])
+    )
+    assert page.title_filter.text() == "Example"
+    assert not page.view.numbers[123].data(Qt.UserRole).grabbed
+    page.title_filter.clear()
+    assert not page.view.numbers[124].isHidden()
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
     assert page.download.isEnabled()
@@ -190,9 +254,23 @@ def test_search():
     )
     assert tracker.search_results(soup) == [
         tracker.Torrent(
-            "Result", "2 GiB", "27", "3", "/download", "", 32, "Dec 18 2026, 17:37"
+            "Result",
+            "2 GiB",
+            "27",
+            "3",
+            "/download",
+            "",
+            32,
+            "Dec 18 2026, 17:37",
+            snatched=False,
+            grabbed=False,
         )
     ]
+    link = soup.select_one('a[title="Download Torrent"]')
+    link["title"] = "Previously Grabbed Torrent File"
+    assert tracker.search_results(soup)[0].grabbed
+    link["title"] = "Previously Snatched Torrent"
+    assert tracker.search_results(soup)[0].snatched
 
 
 def test_collages():
@@ -572,6 +650,24 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     first.addDockWidget(Qt.TopDockWidgetArea, first.activity)
     first.tabs.setCurrentIndex(3)
     first.pages[2].field.setCurrentIndex(1)
+    assert first.pages[0].hide_snatched.isChecked()
+    assert not first.pages[0].hide_grabbed.isChecked()
+    first.pages[0].hide_snatched.click()
+    first.pages[0].hide_grabbed.click()
+    grids = {
+        "Bookmarks": ("Masonry", "Title · Z–A"),
+        "Collages": ("Grid", "Size · Smallest first"),
+        "Search": ("Masonry", "Uploaded · Newest first"),
+    }
+    for page in first.pages:
+        layout, sort = grids[page.kind]
+        page.layout_mode.setCurrentText(layout)
+        page.sort_order.setCurrentText(sort)
+    header = first.torrents.view.header()
+    header.resizeSection(1, 333)
+    header.resizeSection(5, 143)
+    header.moveSection(header.visualIndex(4), 0)
+    first.torrents.view.sortItems(4, Qt.DescendingOrder)
     first.close()
     second = app.Window()
     qtbot.addWidget(second)
@@ -583,6 +679,20 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     )
     assert second.tabs.currentIndex() == 3
     assert second.pages[2].field.currentIndex() == 1
+    assert not second.pages[0].hide_snatched.isChecked()
+    assert second.pages[0].hide_grabbed.isChecked()
+    for page in second.pages:
+        layout, sort = grids[page.kind]
+        assert page.layout_mode.currentText() == layout
+        assert page.view.covers.masonry == (layout == "Masonry")
+        assert page.sort_order.currentText() == sort
+    second.tabs.setCurrentWidget(second.torrents)
+    restored = second.torrents.view.header()
+    assert restored.sectionSize(1) == 333
+    assert restored.sectionSize(5) == 143
+    assert restored.visualIndex(4) == 0
+    assert restored.sortIndicatorSection() == 4
+    assert restored.sortIndicatorOrder() == Qt.DescendingOrder
     assert second.dockWidgetArea(second.activity) == Qt.TopDockWidgetArea
     assert second.size() == first.size()
 

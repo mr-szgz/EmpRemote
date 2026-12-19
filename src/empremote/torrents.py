@@ -45,7 +45,22 @@ class Torrents(QWidget):
         self.query.returnPressed.connect(self.open)
         row.addWidget(button)
         self.view = QTreeWidget(rootIsDecorated=False, alternatingRowColors=True)
-        self.view.setHeaderLabels(["ID", "Torrent"])
+        self.view.setHeaderLabels(
+            ["ID", "Torrent", ".torrent", "Grab", "Snatch", "Image", "Files", "Links"]
+        )
+        header = self.view.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setSectionsMovable(True)
+        header.setFirstSectionMovable(True)
+        header.resizeSection(1, 420)
+        header.setSortIndicator(-1, Qt.AscendingOrder)
+        if window.settings.contains("torrentsHeader"):
+            header.restoreState(window.settings.value("torrentsHeader"))
+        if not header.sectionsMoved():
+            header.moveSection(6, 3)
+            header.moveSection(7, 4)
+        self.view.setSortingEnabled(True)
         self.view.itemSelectionChanged.connect(window.selection_changed)
         self.view.itemDoubleClicked.connect(
             lambda item, col: window.open_torrent(item.data(0, Qt.UserRole))
@@ -57,10 +72,20 @@ class Torrents(QWidget):
         self.query.clear()
 
     def refresh(self):
+        self.view.setSortingEnabled(False)
         self.view.clear()
-        for number, title in self.window.cache.history(self.window.site()):
-            item = QTreeWidgetItem(self.view, [str(number), title])
+        labels = {True: "Yes", False: "No", None: "Unknown"}
+        for number, title, *flags, files, links in self.window.cache.history(
+            self.window.site()
+        ):
+            item = QTreeWidgetItem(
+                self.view, ["", title, *(labels[flag] for flag in flags)]
+            )
+            item.setData(0, Qt.DisplayRole, number)
             item.setData(0, Qt.UserRole, number)
+            item.setData(6, Qt.DisplayRole, files)
+            item.setData(7, Qt.DisplayRole, links)
+        self.view.setSortingEnabled(True)
 
 
 class TorrentTab(QWidget):

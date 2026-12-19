@@ -38,7 +38,7 @@ def test_lookup(monkeypatch, tmp_path):
         SITE + item.download, timeout=30, allow_redirects=False
     )
     client.post.assert_not_called()
-    assert cache.history(SITE) == [(17, data.title)]
+    assert cache.history(SITE) == [(17, data.title, True, None, None, False, 1, 2)]
 
 
 def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
@@ -50,12 +50,60 @@ def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, "session", session)
     assert cache.clear("torrent_sources", report=Mock())["torrent_sources"] == (0, 0)
     data = details.lookup(cache, SITE, 17, report=Mock())
-    assert cache.history(SITE) == [(17, data.title)]
+    assert cache.history(SITE) == [(17, data.title, True, None, None, False, 1, 2)]
     assert cache.source_ids(SITE) == {17}
     cache.clear("torrent_files", report=Mock())
     assert cache.history(SITE) == []
     assert cache.source_ids(SITE) == set()
     session.assert_not_called()
+
+
+def test_torrent_columns(window):
+    site = window.site()
+    cache = window.cache
+    row = tracker.Torrent(
+        "Other", "1 KiB", "1", "1", "/get/3", "", 3, grabbed=False, snatched=True
+    )
+    cache.store_sources(site, [row])
+    cache.store_details(
+        site, 3, {"title": "Other", "files": [["a", "1 B"]] * 12, "links": []}
+    )
+    row.grabbed = row.snatched = None
+    cache.store_sources(site, [row])
+    row.grabbed = False
+    cache.store_sources(site, [row])
+    window.tabs.setCurrentWidget(window.torrents)
+    view = window.torrents.view
+    header = view.header()
+    assert header.sectionsMovable() and header.isFirstSectionMovable()
+    assert [view.headerItem().text(header.logicalIndex(i)) for i in range(8)] == [
+        "ID",
+        "Torrent",
+        ".torrent",
+        "Files",
+        "Links",
+        "Grab",
+        "Snatch",
+        "Image",
+    ]
+    header.moveSection(0, 2)
+    header.resizeSection(5, 150)
+    view.sortItems(0, Qt.AscendingOrder)
+
+    def values(index):
+        return [view.topLevelItem(index).text(i) for i in range(8)]
+
+    assert values(0) == ["3", "Other", "No", "No", "Yes", "No", "12", "0"]
+    assert values(1) == ["17", "Demo", "Yes", "Unknown", "Unknown", "Yes", "1", "1"]
+    view.sortItems(6, Qt.AscendingOrder)
+    assert values(0)[0] == "17"
+    view.sortItems(7, Qt.AscendingOrder)
+    assert values(0)[0] == "3"
+    view.sortItems(2, Qt.DescendingOrder)
+    window.torrents.refresh()
+    assert values(0)[0] == "17"
+    assert header.visualIndex(0) == 2
+    assert header.sectionSize(5) == 150
 
 
 def test_updated_listing_reuses_cached_file(tmp_path, monkeypatch):
@@ -317,7 +365,7 @@ def test_lookup_tabs(window, qtbot, monkeypatch):
     refresh = next(b for b in tab.findChildren(QPushButton) if b.text() == "Refresh")
     refresh.click()
     qtbot.waitUntil(lambda: w.details.data is not None)
-    assert w.cache.history(w.site()) == [(17, "Demo")]
+    assert w.cache.history(w.site()) == [(17, "Demo", True, None, None, True, 1, 1)]
     session.assert_not_called()
     qtbot.waitUntil(lambda: tab.gallery.count() == 1)
     qtbot.waitUntil(lambda: not tab.gallery.item(0).icon().isNull())
@@ -503,7 +551,7 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
     qtbot.waitUntil(
         lambda: all(not item.icon().isNull() for item in page.view.numbers.values())
     )
-    assert {i for i, _ in window.cache.history(site)} == {17, 18, 19}
+    assert {row[0] for row in window.cache.history(site)} == {17, 18, 19}
     assert "3 unique bookmarks  3/3" in window.activity.log.toPlainText()
 
 
@@ -843,10 +891,17 @@ def test_shared_grid_tags(window, qtbot):
     assert [row.number for row in page.selected()] == [18, 19]
     tags.search.clear()
     click("demo")
-    assert visible() == [18]
-    click("demo", Qt.ControlModifier)
+    assert visible() == [17, 18, 19]
+    click("demo")
     assert visible() == [19]
+    click("demo")
+    assert visible() == [17, 18]
+    assert tags.items["demo"].text() == "demo (2)  (exclusive)"
     assert not page.download.isEnabled()
+    click("demo")
+    assert visible() == [18, 19]
+    assert tags.items["demo"].text() == "demo (2)"
+    click("demo", Qt.ControlModifier)
     tags.invert.click()
     assert visible() == [17]
     tags.clear.click()
@@ -854,6 +909,18 @@ def test_shared_grid_tags(window, qtbot):
     click("demo", Qt.ControlModifier)
     assert visible() == [19]
     qtbot.keyClick(tags.list, Qt.Key_Space, Qt.ControlModifier)
+    assert visible() == [17, 18, 19]
+    qtbot.keyClick(tags.list, Qt.Key_Space)
+    qtbot.keyClick(tags.list, Qt.Key_Return)
+    qtbot.keyClick(tags.list, Qt.Key_Space)
+    assert visible() == [17, 18]
+    assert tags.clear.isEnabled()
+    click("blue", Qt.ControlModifier)
+    assert visible() == [17]
+    click("blue")
+    assert visible() == [18, 19]
+    assert tags.items["demo"].text() == "demo (2)"
+    tags.clear.click()
     assert visible() == [17, 18, 19]
     click("blue", Qt.ControlModifier)
     cache_tags(window, 20, ["green", "demo"])

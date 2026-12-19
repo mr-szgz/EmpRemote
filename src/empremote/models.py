@@ -15,6 +15,8 @@ class Torrent:
     cover: str | None
     number: int
     uploaded: str | None = None
+    snatched: bool | None = None
+    grabbed: bool | None = None
 
     def __post_init__(self):
         if self.cover == NO_ARTWORK:

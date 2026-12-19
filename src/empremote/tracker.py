@@ -44,6 +44,9 @@ def bookmarks(page):
                     ]
                 )["id"],
                 card.select_one(".time").get_text(strip=True),
+                snatched=card.select_one(".snatched") is not None,
+                grabbed=card.select_one('a[title="Previously Grabbed Torrent File"]')
+                is not None,
             )
         )
     return rows
@@ -53,6 +56,11 @@ def search_results(page):
     rows = []
     for row in page.select("#torrent_table tr.torrent"):
         title = row.select_one('a[href^="/torrents.php?id="]')
+        download = row.select_one(
+            'a[title="Download Torrent"], a[title="Previously Grabbed Torrent File"], '
+            'a[title="Previously Snatched Torrent"], a[title="Currently Seeding Torrent"], '
+            'a[title="Currently Leeching Torrent"]'
+        )
         cells = row.select("td")
         rows.append(
             Torrent(
@@ -60,12 +68,12 @@ def search_results(page):
                 row.select_one("td.nobr + td.nobr").get_text(strip=True),
                 cells[-3].get_text(strip=True),
                 cells[-2].get_text(strip=True),
-                row.select_one(
-                    'a[title="Download Torrent"], a[title="Previously Grabbed Torrent File"]'
-                )["href"],
+                download["href"],
                 "",
                 int(parse_qs(urlsplit(title["href"]).query)["id"][0]),
                 row.select_one("td.nobr .time").get_text(strip=True),
+                grabbed=download["title"] == "Previously Grabbed Torrent File",
+                snatched=download["title"] == "Previously Snatched Torrent",
             )
         )
     return rows
@@ -146,10 +154,30 @@ def cached_bookmarks(site, cache):
 def scan_bookmarks(site, cache, publish, *, report):
     report("Opening tracker session")
     with session() as client:
-        return scan_pages(client, site, cache, report, publish=publish)
+        return scan_pages(client, site, cache, report, publish=publish, all_pages=True)
 
 
-def scan_pages(client, site, cache, report, *, publish=None):
+def remove_snatched(site, cache, *, report):
+    with session() as client:
+        report("Reading Remove Snatched form")
+        response = client.get(site + BOOKMARKS, timeout=30)
+        if stop_requested():
+            return
+        page = BeautifulSoup(response.content, "html.parser")
+        form = page.select_one('input[value="Remove Snatched"]').find_parent("form")
+        report("POST bookmarks.php Remove Snatched")
+        client.post(
+            urljoin(response.url, form["action"]),
+            data={i["name"]: i["value"] for i in form.select("input[name]")},
+            headers={"Referer": response.url},
+            timeout=30,
+        )
+        if stop_requested():
+            return
+        return scan_pages(client, site, cache, report, all_pages=True)
+
+
+def scan_pages(client, site, cache, report, *, publish=None, all_pages=False):
     url = site + BOOKMARKS
     current = total = 0
     new = {}
@@ -163,6 +191,7 @@ def scan_pages(client, site, cache, report, *, publish=None):
     listing, current = result
     account = listing.account
     known = cache.bookmark_ids(account)
+    statuses = {}
     while True:
         if "Last >>" in listing.pages:
             total = int(parse_qs(urlsplit(listing.pages["Last >>"]).query)["page"][0])
@@ -171,11 +200,12 @@ def scan_pages(client, site, cache, report, *, publish=None):
         for row in listing.rows:
             if row.number in known:
                 reached_cache = True
-                break
+                statuses[row.number] = row
+                continue
             if row.number not in new:
                 new[row.number] = row
                 batch.append(row)
-        if reached_cache or "Next >" not in listing.pages:
+        if (reached_cache and not all_pages) or "Next >" not in listing.pages:
             break
         if publish and batch:
             publish(batch)
@@ -195,7 +225,12 @@ def scan_pages(client, site, cache, report, *, publish=None):
         listing, current = result
 
     report(f"Saving {len(new):,} new bookmarks", current, current, step=(4, 5))
-    cache.store_bookmarks(account, list(new.values()))
+    cache.store_bookmarks(
+        account,
+        list(new.values()),
+        removed=known - statuses.keys() if all_pages else (),
+        statuses=statuses,
+    )
     result = cached_bookmarks(site, cache)
     report(
         f"Loaded {len(result.rows):,} unique bookmarks", current, current, step=(5, 5)

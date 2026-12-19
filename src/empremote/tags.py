@@ -27,6 +27,9 @@ class TagList(QListWidget):
             return
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Space, Qt.Key_Return) and self.currentItem():
             self.toggled.emit(
@@ -44,6 +47,7 @@ class Tags(QWidget):
         super().__init__()
         self.included = set()
         self.excluded = set()
+        self.exclusive = None
         self.index = defaultdict(set)
         self.indexed = set()
         self.items = {}
@@ -79,6 +83,7 @@ class Tags(QWidget):
         self.indexed.clear()
         self.included.clear()
         self.excluded.clear()
+        self.exclusive = None
         self.search.clear()
         self.summary.setText("0")
         self.update_actions()
@@ -119,7 +124,11 @@ class Tags(QWidget):
     def paint_tag(self, name):
         item = self.items[name]
         caption = f"{name} ({len(self.index[name])})"
-        if name in self.excluded:
+        if name == self.exclusive:
+            item.setText(caption + "  (exclusive)")
+            item.setBackground(QColor("#654398"))
+            item.setForeground(Qt.white)
+        elif name in self.excluded:
             item.setText(caption + "  (excluded)")
             item.setBackground(QColor("#8e3038"))
             item.setForeground(Qt.white)
@@ -132,15 +141,24 @@ class Tags(QWidget):
             item.setBackground(QBrush())
             item.setForeground(QBrush())
 
-    def toggle(self, name, exclude):
-        target, other = (
-            (self.excluded, self.included)
-            if exclude
-            else (self.included, self.excluded)
-        )
-        other.discard(name)
-        target.symmetric_difference_update({name})
-        self.apply({name})
+    def toggle(self, name, exclude=False):
+        changed = {name}
+        if name == self.exclusive:
+            self.exclusive = None
+            if exclude:
+                self.excluded.add(name)
+        elif name in self.excluded:
+            self.excluded.remove(name)
+            if not exclude:
+                if self.exclusive is not None:
+                    changed.add(self.exclusive)
+                self.exclusive = name
+        elif exclude or name in self.included:
+            self.included.discard(name)
+            self.excluded.add(name)
+        else:
+            self.included.add(name)
+        self.apply(changed)
 
     def swap(self):
         self.included, self.excluded = self.excluded, self.included
@@ -148,6 +166,9 @@ class Tags(QWidget):
 
     def clear_filters(self):
         changed = self.included | self.excluded
+        if self.exclusive is not None:
+            changed.add(self.exclusive)
+            self.exclusive = None
         self.included.clear()
         self.excluded.clear()
         self.apply(changed)
@@ -160,12 +181,17 @@ class Tags(QWidget):
 
     def update_actions(self):
         active = bool(self.included or self.excluded)
-        self.clear.setEnabled(active)
+        self.clear.setEnabled(active or self.exclusive is not None)
         self.invert.setEnabled(active)
 
     def matches(self, number):
-        if self.excluded and number not in self.indexed:
+        if self.excluded and (
+            number not in self.indexed
+            or any(number in self.index[name] for name in self.excluded)
+        ):
             return False
-        return all(number in self.index[name] for name in self.included) and not any(
-            number in self.index[name] for name in self.excluded
+        if self.exclusive is not None:
+            return number in self.index[self.exclusive]
+        return not self.included or any(
+            number in self.index[name] for name in self.included
         )

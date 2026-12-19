@@ -10,11 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added automatic gallery-dl scans for supported links when viewing torrent details. Hover over a thumbnail in the Images group to see a larger preview.
+- Added Hide Snatched and Hide Grabbed filters to Bookmarks. Hide Snatched is on by default.
+- Added Remove Snatched to remove snatched bookmarks across all pages after confirmation.
+- Added sortable columns for cached torrent files, covers, grab and snatch status, file counts, and link counts in Torrents.
+
+### Changed
+
+- Made included tags match any selected tag. Click a tag to cycle through included, excluded, exclusive, and cleared. Exclusive matches still respect exclusions.
+- Saved grid layouts, sort orders, bookmark filters, and Torrents column settings between sessions.
 
 ### Fixed
 
 - Fixed duplicate image loads by sharing previews between the properties list and the torrent tab.
-- Prevented automatic scans when selecting torrents with the details pane hidden and no torrent tab open for the selection.
+- Skipped automatic image scans when browsing lists with Torrent Details hidden.
+- Fixed full bookmark refreshes so they update grab and snatch status across all pages and drop bookmarks removed on the tracker.
+- Preserved active filters when only bookmark status changed.
 
 ## [0.13.0] - 2026-12-18
 

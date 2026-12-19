@@ -65,6 +65,8 @@ class Cache(QObject):
                 account VARCHAR, page INTEGER, position INTEGER, id BIGINT,
                 cover VARCHAR, download VARCHAR, PRIMARY KEY(account,id)
             );
+            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS snatched BOOLEAN;
+            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS grabbed BOOLEAN;
             CREATE TABLE IF NOT EXISTS bookmark_accounts (
                 host VARCHAR PRIMARY KEY, account VARCHAR
             );
@@ -86,7 +88,13 @@ class Cache(QObject):
                 """
                 INSERT INTO torrent_sources
                 SELECT ?, unnest(?), unnest(?), unnest(?)
-                ON CONFLICT (site, id) DO UPDATE SET payload = excluded.payload
+                ON CONFLICT (site, id) DO UPDATE SET payload = json_merge_patch(
+                    excluded.payload, json_object(
+                        'grabbed', coalesce(json_extract(excluded.payload, '$.grabbed')::BOOLEAN,
+                                            json_extract(torrent_sources.payload, '$.grabbed')::BOOLEAN),
+                        'snatched', coalesce(json_extract(excluded.payload, '$.snatched')::BOOLEAN,
+                                             json_extract(torrent_sources.payload, '$.snatched')::BOOLEAN)
+                    ))
             """,
                 [
                     site,
@@ -179,7 +187,8 @@ class Cache(QObject):
         with self.db.cursor() as db:
             rows = db.execute(
                 """
-                SELECT t.title,t.size,t.seeds,t.peers,b.download,b.cover,b.id,t.uploaded
+                SELECT t.title,t.size,t.seeds,t.peers,b.download,b.cover,b.id,t.uploaded,
+                       b.snatched,b.grabbed
                 FROM bookmark_accounts a
                 JOIN bookmarks b USING(account)
                 JOIN torrents t USING(account,id)
@@ -218,9 +227,29 @@ class Cache(QObject):
                 [account, [item.number for item in items]],
             )
 
-    def store_bookmarks(self, account, rows):
+    def store_bookmarks(self, account, rows, *, removed=(), statuses=None):
         with self.write_lock, self.db.cursor() as db:
             db.begin()
+            if removed:
+                db.execute(
+                    "DELETE FROM bookmarks WHERE account=? AND id IN (SELECT unnest(?))",
+                    [account, list(removed)],
+                )
+            if statuses:
+                db.execute(
+                    """
+                    UPDATE bookmarks AS b SET snatched = s.snatched, grabbed = s.grabbed
+                    FROM (SELECT unnest(?) AS id, unnest(?) AS snatched, unnest(?) AS grabbed) AS s
+                    WHERE b.account=? AND b.id=s.id
+                      AND (b.snatched IS DISTINCT FROM s.snatched OR b.grabbed IS DISTINCT FROM s.grabbed)
+                    """,
+                    [
+                        list(statuses),
+                        [r.snatched for r in statuses.values()],
+                        [r.grabbed for r in statuses.values()],
+                        account,
+                    ],
+                )
             if rows:
                 db.execute(
                     """
@@ -250,7 +279,7 @@ class Cache(QObject):
                 db.execute(
                     """
                     INSERT OR REPLACE INTO bookmarks
-                    SELECT ?, ?, unnest(?), unnest(?), unnest(?), unnest(?)
+                    SELECT ?, ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
                 """,
                     [
                         account,
@@ -259,6 +288,8 @@ class Cache(QObject):
                         [r.number for r in rows],
                         [r.cover for r in rows],
                         [r.download for r in rows],
+                        [r.snatched for r in rows],
+                        [r.grabbed for r in rows],
                     ],
                 )
             db.commit()
@@ -273,10 +304,23 @@ class Cache(QObject):
     def history(self, site):
         with self.db.cursor() as db:
             return db.execute(
-                """SELECT id, json_extract_string(details.payload,'$.title')
-                   FROM details JOIN torrent_sources USING(site,id)
-                   WHERE site=? ORDER BY fetched DESC""",
-                [site],
+                """
+                SELECT d.id, json_extract_string(d.payload, '$.title'),
+                       f.source IS NOT NULL,
+                       json_extract(s.payload, '$.grabbed')::BOOLEAN,
+                       json_extract(s.payload, '$.snatched')::BOOLEAN,
+                       t.source IS NOT NULL,
+                       json_array_length(d.payload, '$.files'),
+                       json_array_length(d.payload, '$.links')
+                FROM details d JOIN torrent_sources s USING(site,id)
+                LEFT JOIN torrent_files f ON f.source=s.source
+                LEFT JOIN thumbnails t ON t.source=sha256(coalesce(
+                    nullif(nullif(json_extract_string(s.payload, '$.cover'), ''), $blank),
+                    nullif(nullif(json_extract_string(d.payload, '$.cover'), ''), $blank)
+                ))
+                WHERE d.site=$site ORDER BY d.fetched DESC
+                """,
+                {"site": site, "blank": NO_ARTWORK},
             ).fetchall()
 
     def store_previews(self, links, urls):
