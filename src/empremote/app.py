@@ -44,7 +44,7 @@ from . import APP, NO_PROFILE, tracker
 from .activity import Activity
 from .background import BackgroundImages
 from .browser import SITE, login
-from .cache import Cache, cache_path
+from .cache import DEFAULT_MEMORY_GIB, Cache, cache_path
 from .grid import Browser, TorrentGrid, button
 from .jobs import Job
 from .settings import SessionSettings, Settings
@@ -675,6 +675,10 @@ class Window(QMainWindow):
         self.cache = Cache(
             ":memory:" if NO_PROFILE else cache_path(),
             self.settings.value("cacheMinutes", 60, type=int),
+            image_quality=self.settings.value("imageCacheQuality", "Medium"),
+            memory_gib=self.settings.value(
+                "cacheMemoryGiB", DEFAULT_MEMORY_GIB, type=int
+            ),
             startup=self.startup,
         )
         self.activity.write("Opened DuckDB cache")

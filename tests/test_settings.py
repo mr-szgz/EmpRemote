@@ -30,6 +30,26 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     assert w.tabs.currentWidget() is tab
     qtbot.waitUntil(lambda: not tab.job.isActive())
     assert tab.rows["thumbnails"][0].text() == "1"
+    assert tab.memory.value() == 4
+    tab.memory.setValue(6)
+    assert tab.save_button.isEnabled()
+    tab.reset_button.click()
+    assert tab.memory.value() == 4
+    tab.memory.setValue(8)
+    tab.save_button.click()
+    assert w.cache.memory_gib == w.settings.value("cacheMemoryGiB", type=int) == 8
+    with w.cache.db.cursor() as worker:
+        assert worker.execute("SELECT current_setting('memory_limit')").fetchone() == (
+            "8.0 GiB",
+        )
+    assert tab.image_quality.currentText() == "Medium"
+    tab.image_quality.setCurrentText("Best")
+    assert tab.save_button.isEnabled()
+    tab.reset_button.click()
+    assert tab.image_quality.currentText() == "Medium"
+    tab.image_quality.setCurrentText("Smallest")
+    tab.save_button.click()
+    assert w.cache.image_quality == w.settings.value("imageCacheQuality") == "Smallest"
     assert tab.downloads.text() == str(user_downloads_path())
     monkeypatch.setattr(
         QFileDialog, "getExistingDirectory", Mock(return_value=str(tmp_path))

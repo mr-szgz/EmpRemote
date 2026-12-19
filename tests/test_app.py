@@ -495,6 +495,10 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
     cache.store_torrent_by_key(key(SITE + data.rows[0].download), b"torrent")
     cache.db.close()
     restored = app.Cache(app.cache_path())
+    with restored.db.cursor() as worker:
+        assert worker.execute("SELECT current_setting('memory_limit')").fetchone() == (
+            "4.0 GiB",
+        )
     assert [row.number for row in restored.bookmark_rows("test.invalid")] == [124, 123]
     assert restored.bookmark_rows("test.invalid")[1].uploaded == "Nov 29 2026, 15:23"
     assert image(restored, data.rows[0].cover, 123, 0, 1, report=Mock()) == (

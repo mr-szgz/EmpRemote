@@ -4,6 +4,7 @@ from platformdirs import user_downloads_path
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from . import NO_PROFILE
 from .cache import CACHES
+from .images import IMAGE_PRESETS
 from .jobs import Job
 
 
@@ -79,6 +81,22 @@ class Settings(QWidget):
         layout.addWidget(group)
         form = QVBoxLayout(group)
         ages = QFormLayout()
+        self.image_quality = QComboBox()
+        self.image_quality.addItems(list(IMAGE_PRESETS))
+        self.image_quality.setMaximumWidth(145)
+        self.image_quality.setToolTip(
+            "Applies to newly downloaded covers and previews. "
+            "Lower quality uses less disk space."
+        )
+        ages.addRow("Image cache quality", self.image_quality)
+        self.memory = QSpinBox(minimum=1, maximum=1024, suffix=" GiB")
+        self.memory.setMaximumWidth(145)
+        self.memory.setToolTip(
+            "Limits DuckDB buffers for the disk cache. Total app memory can be higher. "
+            "Very low limits can prevent large cache operations."
+        )
+        if not NO_PROFILE:
+            ages.addRow("DuckDB memory limit", self.memory)
         self.age = QSpinBox(minimum=1, maximum=525600, suffix=" min")
         self.age.setMaximumWidth(145)
         ages.addRow("Preview link lifetime", self.age)
@@ -121,6 +139,8 @@ class Settings(QWidget):
         buttons.addWidget(self.save_button)
         layout.addStretch()
         self.age.valueChanged.connect(self.changed)
+        self.image_quality.currentTextChanged.connect(self.changed)
+        self.memory.valueChanged.connect(self.changed)
         self.save_button.clicked.connect(self.save)
         self.reset_button.clicked.connect(self.reset)
         self.reset()
@@ -161,6 +181,8 @@ class Settings(QWidget):
         return (
             self.downloads.text() != self.downloads_folder
             or self.age.value() != self.cache.minutes
+            or self.image_quality.currentText() != self.cache.image_quality
+            or self.memory.value() != self.cache.memory_gib
             or self.threads.value() != self.host.activity.threads
             or self.image_threads.value() != self.host.activity.image_threads
             or self.background_images.isChecked() != self.host.background_images.enabled
@@ -179,13 +201,20 @@ class Settings(QWidget):
         self.background_images.setChecked(self.host.background_images.enabled)
         self.index_threads.setValue(self.host.activity.index_threads)
         self.age.setValue(self.cache.minutes)
+        self.image_quality.setCurrentText(self.cache.image_quality)
+        self.memory.setValue(self.cache.memory_gib)
         self.changed()
 
     def save(self):
+        if self.memory.value() != self.cache.memory_gib:
+            self.cache.set_memory_limit(self.memory.value())
+            self.host.settings.setValue("cacheMemoryGiB", self.cache.memory_gib)
         if self.downloads.text() != self.downloads_folder:
             self.downloads_folder = self.downloads.text()
             self.host.settings.setValue("downloadsFolder", self.downloads_folder)
         self.cache.minutes = self.age.value()
+        self.cache.image_quality = self.image_quality.currentText()
+        self.host.settings.setValue("imageCacheQuality", self.cache.image_quality)
         self.host.settings.setValue("cacheMinutes", self.cache.minutes)
         if self.threads.value() != self.host.activity.threads:
             self.host.activity.configure_threads(self.threads.value())

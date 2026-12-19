@@ -14,6 +14,7 @@ from .models import NO_ARTWORK, Torrent
 
 # Bump when the table layout or serialized payloads change incompatibly.
 CACHE_SCHEMA_VERSION = 2
+DEFAULT_MEMORY_GIB = 4
 
 
 def cache_path():
@@ -44,17 +45,29 @@ CACHES = {
 class Cache(QObject):
     sources_changed = Signal()
 
-    def __init__(self, path, minutes=60, *, startup=None):
+    def __init__(
+        self,
+        path,
+        minutes=60,
+        *,
+        image_quality="Medium",
+        memory_gib=DEFAULT_MEMORY_GIB,
+        startup=None,
+    ):
         super().__init__()
         self.write_lock = Lock()
         self.minutes = minutes
+        self.image_quality = image_quality
+        self.memory_gib = memory_gib
         if startup:
             startup.run(self.open_database, path)
         else:
             self.open_database(path)
 
     def open_database(self, path):
-        self.db = duckdb.connect(str(path))
+        # The no-profile cache lives entirely in memory and cannot spill to disk.
+        config = {} if path == ":memory:" else {"memory_limit": f"{self.memory_gib}GiB"}
+        self.db = duckdb.connect(str(path), config=config)
         if path == ":memory:":
             self.db.execute("SET temp_directory = ''")
         self.db.execute("""
@@ -89,6 +102,11 @@ class Cache(QObject):
                 site VARCHAR, id BIGINT, source VARCHAR, payload VARCHAR, PRIMARY KEY(site,id)
             );
         """)
+
+    def set_memory_limit(self, gib):
+        with self.write_lock, self.db.cursor() as db:
+            db.execute("SET memory_limit = ?", [f"{gib}GiB"])
+        self.memory_gib = gib
 
     def store_sources(self, site, rows):
         sources = {row.number: row for row in rows if row.download}

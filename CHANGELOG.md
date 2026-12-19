@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added five image cache quality presets for new covers and previews, with Medium selected by default.
+- Added a DuckDB memory limit for the disk cache. It defaults to 4 GiB and takes effect when you save settings.
+
+### Changed
+
+- Resized and compressed newly cached images as WebP and logged the original and compressed sizes.
+
 ## [0.19.0] - 2026-12-19
 
 ### Changed

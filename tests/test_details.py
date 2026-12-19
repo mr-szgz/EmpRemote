@@ -1727,7 +1727,7 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
     download.set()
     qtbot.waitUntil(lambda: page.fetch_button.isEnabled())
     assert all(not item.icon().isNull() for item in page.view.numbers.values())
-    assert window.cache.thumbnail(SITE + "/20") == data
+    assert window.cache.thumbnail(SITE + "/20")[8:12] == b"WEBP"
     assert "[Fetch Images] Queued 3 of 4" in window.activity.log.toPlainText()
     page.fetch_button.click()
     assert not page.view.loader.isActive()
@@ -1846,7 +1846,8 @@ def test_background_skips_unreachable_covers(window, qtbot, monkeypatch):
     background = window.background_images
     window.preferences.background_images.click()
     window.preferences.save()
-    qtbot.waitUntil(lambda: window.cache.thumbnail(rows[-1].cover) == data)
+    qtbot.waitUntil(lambda: window.cache.thumbnail(rows[-1].cover) is not None)
+    assert window.cache.thumbnail(rows[-1].cover)[8:12] == b"WEBP"
     qtbot.waitUntil(lambda: not window.activity.active)
     assert background.batch.done == 5
     assert "Failed" not in window.activity.log.toPlainText()
