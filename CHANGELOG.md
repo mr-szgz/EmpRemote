@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-19
+
+### Added
+
+- Added Open Torrents, Download Torrents, and Download to Folder to the right-click menu in every torrent grid. Right-click a selected torrent to act on the whole selection, or another torrent to act on it alone.
+- Added Clear Notifications with the selected count to the right-click menu in Notifications and individual notification groups.
+
 ## [0.26.0] - 2026-12-19
 
 ### Changed

@@ -1846,6 +1846,132 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
     assert list(search.view.numbers) == [17]
 
 
+def right_click_torrent(page, qtbot, number):
+    view = page.view
+    pos = view.visualItemRect(view.numbers[number]).center()
+    qtbot.mouseClick(view.viewport(), Qt.RightButton, pos=pos)
+    view.customContextMenuRequested.emit(pos)
+    assert page.item_menu.isVisible()
+    return {action.text(): action for action in page.item_menu.actions()}
+
+
+def test_grid_menu_scope(window, qtbot):
+    pages = list(window.pages)
+    for kind in (app.Collage, app.NotificationGroup, app.RankingGroup):
+        group = kind(window)
+        qtbot.addWidget(group)
+        pages.append(group)
+    for page in pages:
+        actions = {action.text(): action for action in page.item_menu.actions()}
+        for label in ("Open Torrents", "Download Torrents", "Download to Folder"):
+            assert not actions[label].isEnabled()
+        if isinstance(page, app.NotificationActions):
+            assert not actions["Clear Notifications (0)"].isEnabled()
+        else:
+            assert not any(name.startswith("Clear Notifications") for name in actions)
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+@pytest.mark.parametrize("selection_mode", [False, True])
+def test_file_menu_actions(window, qtbot, monkeypatch, tmp_path, mode, selection_mode):
+    from PySide6.QtWidgets import QFileDialog
+
+    page = window.by_kind("Search")
+    window.tabs.setCurrentWidget(page)
+    page.layout_mode.setCurrentText(mode)
+    page.select_mode.setChecked(selection_mode)
+    page.listing = grid_listing(window, [17, 18, 19])
+    page.view.populate(page.listing.rows)
+    for number in (18, 19):
+        store_fixture(window, number, SITE + "/cover")
+    page.view.numbers[17].setSelected(True)
+    page.view.numbers[18].setSelected(True)
+    picker = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", picker)
+    start = Mock()
+    monkeypatch.setattr(window, "start_batch", start)
+    default = window.preferences.downloads_folder
+    for target, expected in [(18, [17, 18]), (19, [19])]:
+        for label, folder, launch in (
+            ("Open Torrents", default, True),
+            ("Download Torrents", default, False),
+            ("Download to Folder", tmp_path, False),
+        ):
+            actions = right_click_torrent(page, qtbot, target)
+            assert actions[label].isEnabled()
+            actions[label].trigger()
+            page.item_menu.hide()
+            start.assert_called_once()
+            _, operation, _ = start.call_args.args
+            assert operation.func is tracker.download_torrents
+            listing, items, path = operation.args
+            assert listing is page.listing
+            assert [row.number for row in items] == expected
+            assert str(path) == str(folder)
+            assert operation.keywords["open_after"] is launch
+            start.reset_mock()
+        picker.assert_called_once_with(page, "Download torrents", default)
+        picker.reset_mock()
+    picker.return_value = ""
+    right_click_torrent(page, qtbot, 19)["Download to Folder"].trigger()
+    page.item_menu.hide()
+    picker.assert_called_once()
+    start.assert_not_called()
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_clear_menu_action(window, qtbot, monkeypatch, group):
+    page = window.notifications
+    for number in (18, 19):
+        store_fixture(window, number, SITE + "/cover")
+    rows = grid_listing(window, [17, 18, 19]).rows
+    listing = tracker.Listing(
+        window.site() + tracker.NOTIFICATIONS,
+        [("Group", rows)],
+        {},
+        tracker.urlsplit(window.site()).hostname + "/1",
+        {row.download: f"/clear/{row.number}" for row in rows},
+    )
+    window.cache.store_notifications(listing)
+    page.render(listing)
+    window.tabs.setCurrentWidget(page)
+    if group:
+        page.collection.setCurrentIndex(1)
+        page.open_button.click()
+        page = window.tabs.currentWidget()
+        page.layout_mode.setCurrentText("Masonry")
+    client = Mock()
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    page.view.numbers[17].setSelected(True)
+    page.view.numbers[18].setSelected(True)
+    target = 18 if group else 19
+    expected = [17, 18] if group else [19]
+    actions = right_click_torrent(page, qtbot, target)
+    clear = actions[f"Clear Notifications ({len(expected)})"]
+    assert clear.text() == page.clear_button.text()
+    assert clear.isEnabled() and page.clear_button.isEnabled()
+    clear.trigger()
+    page.item_menu.hide()
+    assert not clear.isEnabled() and not page.clear_button.isEnabled()
+    (job,) = window.batches
+    assert window.activity.active[job].name == "Clear selected notifications"
+    qtbot.waitUntil(lambda: not window.batches)
+    assert [call.args[0] for call in client.get.call_args_list] == [
+        window.site() + f"/clear/{number}" for number in expected
+    ]
+    for grid in (page, window.notifications):
+        assert set(grid.view.numbers) == {17, 18, 19} - set(expected)
+        assert (
+            grid.clear_action.text()
+            == grid.clear_button.text()
+            == "Clear Notifications (0)"
+        )
+    assert (
+        tracker.cached_notifications(window.site(), window.cache)
+        == window.notifications.listing
+    )
+
+
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])
 def test_torrent_menu(window, qtbot, monkeypatch, mode):
     # Right-clicking a row also starts the detail dock's delayed lookup.
@@ -1862,15 +1988,11 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
     view = page.view
     view.item(0).setSelected(True)
     view.item(1).setSelected(True)
-    for index, number, label, action, numbers in [
-        (1, 18, "Bookmark", "add", [17, 18]),
-        (2, 19, "Remove Bookmark", "remove", [19]),
+    for number, label, action, numbers in [
+        (18, "Bookmark", "add", [17, 18]),
+        (19, "Remove Bookmark", "remove", [19]),
     ]:
-        pos = view.visualItemRect(view.item(index)).center()
-        qtbot.mouseClick(view.viewport(), Qt.RightButton, pos=pos)
-        view.customContextMenuRequested.emit(pos)
-        assert page.item_menu.isVisible()
-        actions = {a.text(): a for a in page.item_menu.actions()}
+        actions = right_click_torrent(page, qtbot, number)
         actions["Open in Browser"].trigger()
         open_url.assert_called_once_with(
             QUrl(f"{window.site()}/torrents.php?id={number}")

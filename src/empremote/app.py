@@ -272,13 +272,14 @@ class NotificationActions:
     def __init__(self, window):
         super().__init__(window)
         self.clear_button = button(self.footer, "", self.clear_selected)
+        self.item_menu.addSeparator()
+        self.clear_action = self.item_menu.addAction("", self.clear_button.click)
         self.view.itemSelectionChanged.connect(self.update_clear_button)
         self.update_clear_button()
 
     def update_clear_button(self):
         count = len(self.view.selectedItems())
-        self.clear_button.setText(f"Clear Notifications ({count:,})")
-        self.clear_button.setEnabled(
+        enabled = (
             not NO_PROFILE
             and count > 0
             and not self.window.notifications.pages_job.isActive()
@@ -287,6 +288,9 @@ class NotificationActions:
                 for item in self.selected()
             )
         )
+        for control in (self.clear_button, self.clear_action):
+            control.setText(f"Clear Notifications ({count:,})")
+            control.setEnabled(enabled)
 
     def clear_selected(self):
         downloads = [item.download for item in self.selected()]

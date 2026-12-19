@@ -679,6 +679,15 @@ class TorrentGrid(Browser):
         self.download_to_folder = button(
             self.footer, "Download to Folder", lambda: self.save(choose_folder=True)
         )
+        self.item_menu.addSeparator()
+        self.file_actions = {
+            control: self.item_menu.addAction(label, control.click)
+            for control, label in (
+                (self.open_torrent, "Open Torrents"),
+                (self.download, "Download Torrents"),
+                (self.download_to_folder, "Download to Folder"),
+            )
+        }
         self.selection()
         self.fetch_button = button(self.footer, "Fetch Images", self.fetch_images)
         self.cover_queue = deque()
@@ -1136,9 +1145,9 @@ class TorrentGrid(Browser):
 
     def selection(self):
         selected = not NO_PROFILE and bool(self.view.selectedItems())
-        self.open_torrent.setEnabled(selected)
-        self.download.setEnabled(selected)
-        self.download_to_folder.setEnabled(selected)
+        for control, action in self.file_actions.items():
+            control.setEnabled(selected)
+            action.setEnabled(selected)
 
     def selected(self):
         return [item.data(Qt.UserRole) for item in self.view.selectedItems()]
