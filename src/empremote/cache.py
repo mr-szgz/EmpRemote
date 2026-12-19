@@ -6,10 +6,11 @@ from urllib.parse import urljoin
 
 import duckdb
 from platformdirs import user_cache_path
+from PySide6.QtCore import QObject, Signal
 
 from . import APP
 from .jobs import stop_requested
-from .models import Torrent
+from .models import NO_ARTWORK, Torrent
 
 # Bump when the table layout or serialized payloads change incompatibly.
 CACHE_SCHEMA_VERSION = 2
@@ -39,8 +40,11 @@ CACHES = {
 }
 
 
-class Cache:
+class Cache(QObject):
+    sources_changed = Signal()
+
     def __init__(self, path, minutes=60):
+        super().__init__()
         self.write_lock = Lock()
         self.minutes = minutes
         self.db = duckdb.connect(str(path))
@@ -91,6 +95,30 @@ class Cache:
                     [json.dumps(asdict(row)) for row in sources.values()],
                 ],
             )
+
+        self.sources_changed.emit()
+
+    def missing_covers(self, site, *, report):
+        with self.db.cursor() as db:
+            return db.execute(
+                """
+                WITH covers AS (
+                    SELECT s.id, d.id IS NULL AS unknown,
+                           coalesce(nullif(nullif(json_extract_string(s.payload, '$.cover'), ''), $blank),
+                                    nullif(nullif(json_extract_string(d.payload, '$.cover'), ''), $blank)) AS url
+                    FROM torrent_sources s LEFT JOIN details d USING (site, id)
+                    WHERE s.site=$site
+                )
+                SELECT id, url FROM covers
+                WHERE (url IS NULL AND unknown)
+                   OR (url IS NOT NULL AND NOT EXISTS (
+                       SELECT 1 FROM thumbnails WHERE source=sha256(url)
+                   ))
+                QUALIFY url IS NULL OR row_number() OVER (PARTITION BY url ORDER BY id)=1
+                ORDER BY id
+                """,
+                {"site": site, "blank": NO_ARTWORK},
+            ).fetchall()
 
     def source_ids(self, site):
         with self.db.cursor() as db:
@@ -167,11 +195,11 @@ class Cache:
             return db.execute(
                 """
                 SELECT id, json_extract(payload,'$.properties.Tags')::VARCHAR[],
-                       json_extract_string(payload,'$.cover'),
+                       nullif(json_extract_string(payload,'$.cover'), ?),
                        json_extract_string(payload,'$.properties.Uploaded')
                 FROM details WHERE site=? AND id IN (SELECT unnest(?))
             """,
-                [site, numbers],
+                [NO_ARTWORK, site, numbers],
             ).fetchall()
 
     def bookmark_ids(self, account):
@@ -309,4 +337,6 @@ class Cache:
                     AND source NOT IN (SELECT source FROM torrent_files)
                 """)
             db.commit()
+        if table in (None, "torrent_sources", "torrent_files", "details", "thumbnails"):
+            self.sources_changed.emit()
         return self.measure(report=report)

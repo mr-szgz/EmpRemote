@@ -64,6 +64,7 @@ class Gallery(QListWidget):
         super().__init__()
         self.number = number
         self.cache = window.cache
+        self.background_images = window.background_images
         self.loader = Job(self, window.activity, background=True)
         self.timer = QTimer(self, singleShot=True, interval=140)
         self.timer.timeout.connect(self.load_visible)
@@ -109,6 +110,7 @@ class Gallery(QListWidget):
         waiting = [i for i in visible if i in self.pending]
         if waiting:
             index = waiting[0]
+            self.background_images.refresh()
             self.loader.start(
                 "Preview images",
                 partial(

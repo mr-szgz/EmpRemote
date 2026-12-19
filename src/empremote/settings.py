@@ -3,6 +3,7 @@ from functools import partial
 from platformdirs import user_downloads_path
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -65,6 +66,9 @@ class Settings(QWidget):
         self.image_threads.setMaximumWidth(145)
         workers.addRow("Fetch Images worker threads", self.image_threads)
         self.image_threads.valueChanged.connect(self.changed)
+        self.background_images = QCheckBox("Enable fetch images in background")
+        self.background_images.toggled.connect(self.changed)
+        workers.addRow(self.background_images)
         self.index_threads = QSpinBox(minimum=1, maximum=32)
         self.index_threads.setMaximumWidth(145)
         workers.addRow("Torrent detail indexing threads", self.index_threads)
@@ -159,6 +163,7 @@ class Settings(QWidget):
             or self.age.value() != self.cache.minutes
             or self.threads.value() != self.host.activity.threads
             or self.image_threads.value() != self.host.activity.image_threads
+            or self.background_images.isChecked() != self.host.background_images.enabled
             or self.index_threads.value() != self.host.activity.index_threads
         )
 
@@ -171,6 +176,7 @@ class Settings(QWidget):
         self.downloads.setText(self.downloads_folder)
         self.threads.setValue(self.host.activity.threads)
         self.image_threads.setValue(self.host.activity.image_threads)
+        self.background_images.setChecked(self.host.background_images.enabled)
         self.index_threads.setValue(self.host.activity.index_threads)
         self.age.setValue(self.cache.minutes)
         self.changed()
@@ -190,11 +196,17 @@ class Settings(QWidget):
         if self.index_threads.value() != self.host.activity.index_threads:
             self.host.activity.configure_index_threads(self.index_threads.value())
             self.host.settings.setValue("indexThreads", self.index_threads.value())
+        if self.background_images.isChecked() != self.host.background_images.enabled:
+            enabled = self.background_images.isChecked()
+            self.host.settings.setValue("backgroundImages", enabled)
+            self.host.background_images.configure(enabled)
         if not NO_PROFILE:
             self.host.settings.sync()
         self.changed()
         self.host.activity.write(
-            "Applied settings for this session" if NO_PROFILE else "Saved application settings"
+            "Applied settings for this session"
+            if NO_PROFILE
+            else "Saved application settings"
         )
 
     def can_close(self):

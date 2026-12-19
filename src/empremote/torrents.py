@@ -3,7 +3,7 @@ from functools import partial
 from pathlib import PurePosixPath
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -12,7 +12,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
+    QStyle,
     QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
@@ -200,6 +202,21 @@ class PropertyList(QTreeWidget):
         self.add_files(data.files)
 
 
+class CoverPreview(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+
+    def paintEvent(self, event):
+        pixmap = self.pixmap()
+        area = self.contentsRect()
+        size = pixmap.size().scaled(area.size(), Qt.KeepAspectRatio)
+        target = QStyle.alignedRect(self.layoutDirection(), Qt.AlignCenter, size, area)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.drawPixmap(target, pixmap)
+
+
 class DetailDock(QDockWidget):
     def __init__(self, window):
         super().__init__("Torrent Details", window)
@@ -219,8 +236,7 @@ class DetailDock(QDockWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.content)
         self.setWidget(panel)
-        self.cover = QLabel(alignment=Qt.AlignCenter)
-        self.cover.setMaximumHeight(270)
+        self.cover = CoverPreview()
         self.content.addWidget(self.cover)
         self.properties = PropertyList()
         self.content.addWidget(self.properties)
@@ -277,6 +293,7 @@ class DetailDock(QDockWidget):
             and not self.loader.isActive()
             and self.cover.pixmap().isNull()
         ):
+            self.window.background_images.refresh()
             self.loader.start(
                 "Torrent cover",
                 partial(image, self.window.cache, self.data.cover, self.number, 0, 1),
@@ -290,6 +307,4 @@ class DetailDock(QDockWidget):
         data, _ = result
         pixmap = QPixmap()
         pixmap.loadFromData(data)
-        self.cover.setPixmap(
-            pixmap.scaled(290, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        )
+        self.cover.setPixmap(pixmap)

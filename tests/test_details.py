@@ -210,6 +210,27 @@ def test_open_without_cover(window, qtbot):
     assert window.tabs.currentWidget().body.toPlainText() == "Hello"
 
 
+def test_cover_fits_splitter(window, qtbot):
+    window.resize(1200, 900)
+    window.open_torrent(17)
+    dock = window.details
+    cover = dock.cover
+    qtbot.waitUntil(lambda: not cover.pixmap().isNull())
+    assert cover.pixmap().width() == 1
+
+    for height in (320, 60, 360):
+        dock.content.moveSplitter(height, 1)
+        assert cover.height() == height
+        image = cover.grab().toImage()
+        width, height_px = image.width(), image.height()
+        color = cover.pixmap().toImage().pixelColor(0, 0)
+        row = [image.pixelColor(x, height_px // 2) for x in range(width)]
+        column = [image.pixelColor(width // 2, y) for y in range(height_px)]
+        side = min(width, height_px)
+        assert row.count(color) == pytest.approx(side, abs=1)
+        assert column.count(color) == pytest.approx(side, abs=1)
+
+
 def test_lookup_tabs(window, qtbot, monkeypatch):
     w = window
     session = Mock()
@@ -1144,6 +1165,183 @@ def test_fetch_images_resolves_missing_cover_urls(window, qtbot, monkeypatch):
     assert client.get.call_count == 2
     assert "No cover for torrent 18" in window.activity.log.toPlainText()
     assert not page.view.numbers[19].icon().isNull()
+
+
+@pytest.mark.parametrize("action", ["stop", "disable", "switch"])
+def test_interrupt_background_images(window, qtbot, monkeypatch, action):
+    from threading import Event
+
+    from empremote import images
+
+    rows = grid_listing(window, [40, 41, 42]).rows
+    for row in rows:
+        row.cover = SITE + f"/{row.number}"
+    other = "https://other.invalid"
+    window.cache.store_sources(window.site(), rows[:2])
+    window.cache.store_sources(other, rows[2:])
+    started = []
+    release = Event()
+
+    def open_image(url, timeout):
+        started.append(url)
+        release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    monkeypatch.setattr(images, "urlopen", open_image)
+    monkeypatch.setattr(images, "sleep", Mock())
+    prefs = window.preferences
+    prefs.image_threads.setValue(1)
+    prefs.background_images.click()
+    prefs.save()
+    qtbot.waitUntil(lambda: bool(started))
+    if action == "stop":
+        window.activity.stop_button.click()
+    elif action == "disable":
+        prefs.background_images.click()
+        prefs.save()
+    else:
+        window.host.setCurrentText(other)
+    release.set()
+    if action == "switch":
+        qtbot.waitUntil(lambda: len(started) == 2)
+        assert started[-1] == SITE + "/42"
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert SITE + "/41" not in started
+    assert not window.background_images.timer.isActive()
+    assert not window.background_images.queue
+
+
+def test_background_images_resolve_unknown_covers(window, qtbot, monkeypatch):
+    from empremote import images
+
+    store_fixture(window, 40, SITE + "/40")
+    store_fixture(window, 41, None)
+    rows = grid_listing(window, [40, 41]).rows
+    # Older caches stored the tracker's no-artwork graphic as a download URL.
+    rows[0].cover = "/static/common/noartwork/noimage.png"
+    window.cache.store_sources(window.site(), rows)
+    assert window.cache.torrent_source(window.site(), 40)[1].cover is None
+    assert window.cache.missing_covers(window.site(), report=Mock()) == [
+        (40, None),
+        (41, None),
+    ]
+    window.cache.store_sources(SITE + "/other", grid_listing(window, [42]).rows)
+    request = Mock(
+        return_value=nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+    )
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    window.preferences.background_images.click()
+    window.preferences.save()
+    qtbot.waitUntil(lambda: window.cache.thumbnail(SITE + "/40") is not None)
+    qtbot.waitUntil(lambda: not window.activity.active)
+    request.assert_called_once_with(SITE + "/40", timeout=20)
+    assert window.cache.missing_covers(window.site(), report=Mock()) == []
+
+
+def test_background_images_yield_to_grid(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    rows = grid_listing(window, range(20, 26)).rows
+    for row in rows:
+        row.cover = SITE + f"/{row.number}"
+    rows[-1].cover = rows[3].cover
+    window.cache.store_sources(window.site(), rows)
+    page.add_rows(rows[3:5], index_missing=False)
+    qtbot.waitUntil(lambda: not page.view.unchecked)
+    prefs = window.preferences
+    assert not prefs.background_images.isChecked()
+    prefs.background_images.click()
+    assert prefs.dirty()
+    prefs.reset()
+    assert not prefs.background_images.isChecked()
+    started = []
+    gates = {n: Event() for n in (20, 23)}
+    data = b"P6\n1 1\n255\nabc"
+
+    def open_image(url, timeout):
+        number = int(url.rsplit("/", 1)[1])
+        started.append(number)
+        if number in gates:
+            gates[number].wait(5)
+        return nullcontext(Mock(status=200, read=lambda: data))
+
+    monkeypatch.setattr(images, "urlopen", open_image)
+    monkeypatch.setattr(images, "sleep", Mock())
+    prefs.image_threads.setValue(1)
+    prefs.background_images.click()
+    prefs.save()
+    assert window.settings.value("backgroundImages", type=bool)
+    qtbot.waitUntil(lambda: started == [20])
+    page.fetch_button.click()
+    gates[20].set()
+    qtbot.waitUntil(lambda: started == [20, 23])
+    gates[23].set()
+    qtbot.waitUntil(lambda: window.cache.thumbnail(SITE + "/22") is not None)
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert started == [20, 23, 24, 21, 22]
+    assert window.cache.missing_covers(window.site(), report=Mock()) == []
+
+    new = grid_listing(window, [30, 31]).rows
+    new[0].cover, new[1].cover = SITE + "/30", SITE + "/31"
+    window.cache.store_sources(window.site(), new[:1])
+    qtbot.waitUntil(lambda: started[-1] == 30)
+    qtbot.waitUntil(lambda: not window.activity.active)
+    prefs.background_images.click()
+    prefs.save()
+    window.cache.store_sources(window.site(), new[1:])
+    assert not window.background_images.timer.isActive()
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_image_queue_follows_grid_sort(window, qtbot, monkeypatch, automatic):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[2]
+    window.preferences.image_threads.setValue(2)
+    window.preferences.save()
+    window.tabs.setCurrentWidget(page)
+    rows = grid_listing(window, range(20, 26)).rows
+    for row in rows:
+        row.cover = SITE + f"/{row.number}"
+        cache_tags(window, row.number, [])
+    data = b"P6\n1 1\n255\nabc"
+    window.cache.store_thumbnail(SITE + "/25", data)
+    gates = {n: Event() for n in (20, 21, 24)}
+    started = []
+
+    def open_image(url, timeout):
+        number = int(url.rsplit("/", 1)[1])
+        started.append(number)
+        if number in gates:
+            gates[number].wait(5)
+        return nullcontext(Mock(status=200, read=lambda: data))
+
+    monkeypatch.setattr(images, "urlopen", open_image)
+    monkeypatch.setattr(images, "sleep", Mock())
+    page.add_rows(rows, index_missing=automatic)
+    qtbot.waitUntil(lambda: not page.view.unchecked)
+    if not automatic:
+        page.fetch_button.click()
+    qtbot.waitUntil(lambda: len(started) == 2)
+    assert set(started) == {20, 21}
+    page.sort_order.setCurrentText("Title · Z–A")
+    gates[21].set()
+    qtbot.waitUntil(lambda: len(started) == 3)
+    assert started[2] == 24
+    page.title_filter.setText("22")
+    gates[24].set()
+    qtbot.waitUntil(lambda: len(started) == 5)
+    assert started[3:] == [22, 23]
+    gates[20].set()
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    assert all(not item.icon().isNull() for item in page.view.numbers.values())
 
 
 def test_parallel_image_workers(window, qtbot, monkeypatch):

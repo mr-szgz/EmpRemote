@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from . import APP, NO_PROFILE, tracker
 from .activity import Activity
+from .background import BackgroundImages
 from .browser import SITE, login
 from .cache import Cache, cache_path
 from .grid import Browser, TorrentGrid, button
@@ -364,6 +365,7 @@ class Window(QMainWindow):
         self.tray_action.toggled.connect(
             lambda checked: self.settings.setValue("minimizeToTray", checked)
         )
+        self.background_images = BackgroundImages(self)
         self.preferences = Settings(self)
         view_menu.addAction("Settings", self.open_settings)
         self.host.currentTextChanged.connect(self.reset)
@@ -395,6 +397,7 @@ class Window(QMainWindow):
             self.details.content.restoreState(self.settings.value("detailsLayout"))
         self.tabs.currentChanged.connect(self.open_tab)
         self.open_tab(self.tabs.currentIndex())
+        self.background_images.refresh()
 
     def changeEvent(self, event):
         super().changeEvent(event)

@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added `--no-profile` to launch EmpRemote without reading or writing user data. Settings, cookies, and cached items stay in memory for the session.
+- Added an optional setting to fetch missing torrent covers in the background while image downloads are idle.
+
+### Changed
+
+- Made cover downloads follow the grid’s sort order and prioritize torrents that match the current filters.
+
+### Fixed
+
+- Fixed cover previews in Torrent Details so they fit the available space when resizing the pane.
+- Stopped treating the tracker's missing artwork placeholder as a torrent cover.
 
 ## [0.12.0] - 2026-12-18
 
