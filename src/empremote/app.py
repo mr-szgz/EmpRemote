@@ -116,11 +116,13 @@ class Collages(Collage):
 
     def __init__(self, window):
         super().__init__(window)
+        self.selected_group = self.all_groups
         self.collection = QComboBox()
         self.collection.setSizeAdjustPolicy(
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
-        self.collection.currentIndexChanged.connect(self.select_collection)
+        self.collection.currentIndexChanged.connect(self.choose_group)
+        self.collection.textActivated.connect(self.remember_group)
         self.open_button = QPushButton("Open in New Tab")
         self.open_button.clicked.connect(self.open_collection)
         selector = QHBoxLayout()
@@ -149,21 +151,34 @@ class Collages(Collage):
         self.collection.setEnabled(False)
         self.open_button.setEnabled(False)
 
-    def render(self, listing, *, cached_details=None):
-        group = self.collection.currentText()
-        super().render(listing, cached_details=cached_details)
-        self.collection.setCurrentText(group)
+    def restore_settings(self, settings):
+        super().restore_settings(settings)
+        key = f"grids/{self.kind}/group"
+        if settings.contains(key):
+            self.selected_group = settings.value(key)
+
+    def save_settings(self, settings):
+        super().save_settings(settings)
+        settings.setValue(f"grids/{self.kind}/group", self.selected_group)
+
+    def remember_group(self, title):
+        self.selected_group = title
+
+    def choose_group(self, index):
+        if self.listing is not None:
+            self.remember_group(self.collection.currentText())
+            self.select_collection(index)
 
     def show_rows(self, listing):
         if self.paginated:
             self.update_navigation(listing)
         self.collection.addItems([title for title, _ in listing.rows])
         self.collection.setEnabled(bool(listing.rows))
-        self.select_collection(0)
+        self.collection.setCurrentText(self.selected_group)
+        if self.collection.currentIndex() == 0:
+            self.select_collection(0)
 
     def select_collection(self, index):
-        if self.listing is None:
-            return
         self.clear_grid()
         self.open_button.setEnabled(index > 0)
         rows = (
@@ -483,7 +498,12 @@ class Notifications(CachedGrid, NotificationActions, Collages):
                     or self.collection.currentText() == name
                 ):
                     visible.append(row)
-        if visible:
+        if (
+            self.collection.currentText() != self.selected_group
+            and self.selected_group in groups
+        ):
+            self.collection.setCurrentText(self.selected_group)
+        elif visible:
             self.add_rows(visible, index_missing=False)
         self.collection.setEnabled(bool(groups))
         self.update_count()

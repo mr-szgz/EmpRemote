@@ -2217,8 +2217,7 @@ def test_notifications(window, qtbot, monkeypatch):
     page.reset()
     page.restore()
     qtbot.waitUntil(lambda: not page.restore_job.isActive())
-    assert list(page.view.numbers) == [17, 18, 19, 20]
-    page.collection.setCurrentText("compiled")
+    assert page.collection.currentText() == "compiled"
     assert list(page.view.numbers) == [17, 18, 19]
     page.open_button.click()
     group_tab = window.tabs.currentWidget()
@@ -3410,10 +3409,20 @@ def test_related_navigation(window, qtbot, monkeypatch, mode):
     def group():
         return tree.findItems("Related Torrents", Qt.MatchExactly)
 
+    def badge():
+        tile = page.view.visualItemRect(page.view.numbers[100])
+        painted = page.view.viewport().grab(tile).toImage()
+        return any(
+            painted.pixelColor(x, y).name() == "#183956"
+            for y in range(30)
+            for x in range(painted.width())
+        )
+
     qtbot.waitUntil(lambda: bool(group()))
     assert group()[0].text(1) == "1"
     assert "Z 1080p (1 GiB)" in group()[0].child(0).text(1)
     assert window.related.matches(200) == {100}
+    assert not badge()
     other = grid_listing(window, [201]).rows[0]
     other.cover = first.cover
     cache.store_sources("https://other.invalid", [other])
@@ -3423,14 +3432,22 @@ def test_related_navigation(window, qtbot, monkeypatch, mode):
     assert [window.related.count(n) for n in (100, 200, 201)] == [2, 2, 2]
     assert window.related.count(101) == 0
     assert page.view.covers.masonry == (mode == "Masonry")
-    tile = page.view.visualItemRect(page.view.numbers[100])
-    painted = page.view.viewport().grab(tile).toImage()
-    assert any(
-        painted.pixelColor(x, y).name() == "#183956"
-        for y in range(30)
-        for x in range(painted.width())
-    )
+    assert badge()
     assert 200 not in page.view.visible_numbers()
+    other.cover = SITE + "/different"
+    cache.store_thumbnail(other.cover, poster_bytes(400, 95, True))
+    cache.store_sources(site, [other])
+    qtbot.waitUntil(lambda: window.related.count(100) == 1)
+    assert not badge()
+    assert window.related.matches(100) == {200}
+    last.cover = other.cover
+    cache.store_sources(site, [last])
+    qtbot.waitUntil(lambda: window.related.count(100) == 0)
+    assert not group() and not badge()
+    last.cover = SITE + "/b"
+    other.cover = first.cover
+    cache.store_sources(site, [other, last])
+    qtbot.waitUntil(lambda: window.related.count(100) == 2)
 
     def click(number):
         child = next(

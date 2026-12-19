@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-19
+
+### Added
+
+- Remembered the selected collage and notification group independently across restarts, including both All options. Each grid restores its choice by name when the list loads.
+
+### Changed
+
+- Hid cover badges for single matches in Grid and Masonry. Torrent Details still lists every related torrent, including a single match.
+
 ## [0.36.0] - 2026-12-19
 
 ### Added

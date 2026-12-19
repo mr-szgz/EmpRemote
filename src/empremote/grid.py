@@ -111,7 +111,7 @@ class CoverDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.drawPixmap(target, pixmap)
             count = self.related.count(index.data(Qt.UserRole).number)
-            if count:
+            if count > 1:
                 painter.setRenderHint(QPainter.Antialiasing)
                 font = painter.font()
                 font.setBold(True)

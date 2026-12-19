@@ -1360,3 +1360,67 @@ def test_incremental_bookmark_scan(tmp_path, monkeypatch):
     cache.remove_bookmarks("test.invalid/1", [result.rows[1]])
     assert [row.number for row in cache.bookmark_rows("test.invalid")] == [125, 124]
     assert [row.number for row in cache.bookmark_rows("other.invalid")] == [125]
+
+
+def test_independent_groups_across_restarts(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "groups.ini"), QSettings.IniFormat),
+    )
+    monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
+
+    def launch(reverse):
+        window = app.Window()
+        qtbot.addWidget(window)
+        window.show()
+        qtbot.waitUntil(lambda: not window.activity.active)
+        collages = window.by_kind("Collages")
+        notices = window.notifications
+        for page, offset in [(collages, 10), (notices, 20)]:
+            groups = [
+                (name, [tracker.Torrent(name, "1 GiB", "2", "3", f"/get/{n}", "", n)])
+                for n, name in enumerate(["First", "Second"], offset)
+            ]
+            if reverse:
+                groups.reverse()
+            page.render(
+                tracker.Listing(window.site(), groups, {}),
+                cached_details={} if page is notices else None,
+            )
+        return window, collages, notices
+
+    first, c, n = launch(False)
+    c.collection.setCurrentText("Second")
+    n.collection.setCurrentText("First")
+    c.sort_order.setCurrentText("Title Z–A")
+    n.sort_order.setCurrentText("Largest first")
+    c.status_filter.setCurrentText("Bookmarked")
+    first.close()
+    second, c, n = launch(True)
+    assert (c.collection.currentText(), n.collection.currentText()) == (
+        "Second",
+        "First",
+    )
+    assert list(c.view.numbers) == [11]
+    assert list(n.view.numbers) == [20]
+    n.collection.setCurrentIndex(0)
+    assert c.collection.currentText() == "Second"
+    assert c.status_filter.currentText() == "Bookmarked"
+    assert c.sort_order.currentText() == "Title Z–A"
+    second.close()
+    third, c, n = launch(False)
+    assert c.collection.currentText() == "Second" and list(c.view.numbers) == [11]
+    assert n.collection.currentText() == "All notifications"
+    assert set(n.view.numbers) == {20, 21}
+    assert n.sort_order.currentText() == "Largest first"
+    c.collection.setCurrentIndex(0)
+    third.close()
+    fourth, c, n = launch(True)
+    assert c.collection.currentText() == "All subscribed collages"
+    assert set(c.view.numbers) == {10, 11}
+    assert n.collection.currentText() == "All notifications"
+    fourth.close()
