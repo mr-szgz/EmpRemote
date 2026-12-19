@@ -1239,6 +1239,28 @@ def test_background_images_resolve_unknown_covers(window, qtbot, monkeypatch):
     assert window.cache.missing_covers(window.site(), report=Mock()) == []
 
 
+def test_background_cover_fills_all_matching_rows(window, qtbot, monkeypatch):
+    from empremote import images
+
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    rows = grid_listing(window, [50, 51]).rows
+    for row in rows:
+        row.cover = SITE + "/shared"
+    page.add_rows(rows, index_missing=False)
+    request = Mock(
+        return_value=nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+    )
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    window.preferences.background_images.click()
+    window.preferences.save()
+    qtbot.waitUntil(lambda: request.called)
+    qtbot.waitUntil(lambda: not window.activity.active)
+    request.assert_called_once()
+    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+
+
 def test_background_images_yield_to_grid(window, qtbot, monkeypatch):
     from threading import Event
 
@@ -1396,6 +1418,33 @@ def test_parallel_image_workers(window, qtbot, monkeypatch):
     assert general.future.running()
     release_general.set()
     qtbot.waitUntil(lambda: not dock.active)
+
+
+def test_new_grid_loads_while_previous_fetch_cancels(window, qtbot, monkeypatch):
+    from threading import Event
+
+    from empremote import images
+
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    release = Event()
+
+    def open_image(url, timeout):
+        release.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nabc"))
+
+    request = Mock(side_effect=open_image)
+    monkeypatch.setattr(images, "urlopen", request)
+    monkeypatch.setattr(images, "sleep", Mock())
+    for number in (50, 51):
+        cache_tags(window, number, [])
+        listing = grid_listing(window, [number])
+        listing.rows[0].cover = SITE + f"/{number}"
+        page.render(listing)
+        qtbot.waitUntil(lambda: request.called and not page.view.unchecked)
+    release.set()
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    assert not page.view.numbers[51].icon().isNull()
 
 
 def test_parallel_fetch_reset_and_shared_cover(window, qtbot, monkeypatch):

@@ -561,7 +561,7 @@ class TorrentGrid(Browser):
         self.cover_queue = deque()
         self.awaiting_cache = set()
         self.view.cache_checked.connect(self.covers_checked)
-        self.view.loader.finished.connect(self.update_fetch_button)
+        self.view.loader.finished.connect(self.images_finished)
         self.update_fetch_button()
         self.footer.addStretch()
         self.index_job = TorrentBatch(self, window.activity)
@@ -658,6 +658,12 @@ class TorrentGrid(Browser):
             and not self.view.loader.isActive()
         )
 
+    def images_finished(self):
+        # A replacement grid can finish its cache check while old requests drain.
+        if self.view.loader.cancelled:
+            self.load_covers()
+        self.update_fetch_button()
+
     def queue_covers(self, numbers):
         self.awaiting_cache.update(n for n in numbers if n in self.view.pending)
 
@@ -695,7 +701,7 @@ class TorrentGrid(Browser):
             self.cover_queue.extend(items)
             if overlaps:
                 self.sort_cover_queue()
-            if self.view.loader.isActive():
+            if self.view.loader.isActive() and not self.view.loader.cancelled:
                 self.view.loader.total += len(items)
             self.load_covers()
 

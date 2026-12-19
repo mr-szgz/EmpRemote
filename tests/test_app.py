@@ -378,9 +378,31 @@ def test_overlapping_activity(qtbot):
     dock.finish(3)
     assert dock.bars[1].isHidden()
     assert dock.progress.value() == 2
-    dock.finish(2, TimeoutError("sensitive URL"))
+    dock.finish(2, TimeoutError("Image request timed out"))
     assert "TimeoutError" in dock.log.toPlainText()
-    assert "sensitive URL" not in dock.log.toPlainText()
+    assert "Image request timed out" in dock.log.toPlainText()
+
+
+def test_activity_logs_duckdb_exception(qtbot):
+    import duckdb
+    from PySide6.QtWidgets import QMainWindow
+
+    from empremote.activity import Activity
+
+    window = QMainWindow()
+    qtbot.addWidget(window)
+    dock = Activity(window)
+    dock.begin(1, "Fetch Images · Worker 1", background=True, log_only=True)
+    with (
+        duckdb.connect(":memory:") as db,
+        pytest.raises(duckdb.CatalogException) as exc,
+    ):
+        db.execute("SELECT * FROM missing_thumbnails")
+    dock.finish(1, exc.value)
+    log = dock.log.toPlainText()
+    assert "Failed (CatalogException)" in log
+    assert str(exc.value) in log
+    assert log.index(str(exc.value)) < log.index("test_activity_logs_duckdb_exception")
 
 
 def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):

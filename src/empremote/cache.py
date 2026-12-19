@@ -114,7 +114,6 @@ class Cache(QObject):
                    OR (url IS NOT NULL AND NOT EXISTS (
                        SELECT 1 FROM thumbnails WHERE source=sha256(url)
                    ))
-                QUALIFY url IS NULL OR row_number() OVER (PARTITION BY url ORDER BY id)=1
                 ORDER BY id
                 """,
                 {"site": site, "blank": NO_ARTWORK},

@@ -7,19 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-18
+
 ### Added
 
 - Added `--no-profile` to launch EmpRemote without reading or writing user data. Settings, cookies, and cached items stay in memory for the session.
 - Added an optional setting to fetch missing torrent covers in the background while image downloads are idle.
+- Added exception messages to the Activity log alongside error types and tracebacks. Review copied logs for sensitive URLs and file paths before sharing.
 
 ### Changed
 
 - Made cover downloads follow the grid’s sort order and prioritize torrents that match the current filters.
+- Made background downloads yield to grid and preview requests, then skip covers already fetched.
 
 ### Fixed
 
 - Fixed cover previews in Torrent Details so they fit the available space when resizing the pane.
 - Stopped treating the tracker's missing artwork placeholder as a torrent cover.
+- Fixed missing covers when switching grids while earlier downloads were being cancelled.
+- Fixed background downloads so a shared cover appears on every matching torrent.
+- Stopped automatically starting another image batch after a failed batch.
 
 ## [0.12.0] - 2026-12-18
 

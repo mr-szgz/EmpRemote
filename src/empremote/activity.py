@@ -151,6 +151,7 @@ class Activity(QDockWidget):
             result = "Cancelled"
         self.write(f"[{task.name}] {result} in {monotonic() - task.start:.2f}s")
         if error is not None:
+            self.write(f"    {error}")
             for frame in extract_tb(error.__traceback__):
                 self.write(f"    {frame.name}  {frame.filename}:{frame.lineno}")
         if self.active:

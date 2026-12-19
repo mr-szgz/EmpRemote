@@ -83,7 +83,17 @@ class BackgroundImages(QObject):
             self.refresh()
             return
         if items:
-            self.queue.extend(items)
+            # Unknown covers need individual lookups. Known URLs share a download.
+            self.targets = {}
+            by_url = {}
+            for number, url in items:
+                if url is None or url not in by_url:
+                    self.queue.append((number, url))
+                    self.targets[number] = [number]
+                    if url is not None:
+                        by_url[url] = number
+                else:
+                    self.targets[by_url[url]].append(number)
             activity = self.window.activity
             self.batch.start(
                 "Background images",
@@ -102,6 +112,8 @@ class BackgroundImages(QObject):
         if data is None:
             return 0
         for tab in self.window.tab_widgets():
-            if isinstance(tab, TorrentGrid) and number in tab.view.numbers:
-                tab.display_image(result)
+            if isinstance(tab, TorrentGrid):
+                for target in self.targets[number]:
+                    if target in tab.view.numbers:
+                        tab.display_image((target, data))
         return 0
