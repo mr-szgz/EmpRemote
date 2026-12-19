@@ -852,6 +852,93 @@ def test_minimize_without_system_tray(tray_window, monkeypatch):
     assert tray_window.isMinimized() and not tray_window.isHidden()
 
 
+def test_grid_filters_across_restarts(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "filters.ini"), QSettings.IniFormat),
+    )
+
+    def launch():
+        window = app.Window()
+        qtbot.addWidget(window)
+        window.show()
+        qtbot.waitUntil(lambda: not window.activity.active)
+        return window, window.by_kind("Search"), window.by_kind("Bookmarks")
+
+    def filters(page):
+        return (
+            page.orientation_filter.currentText(),
+            page.status_filter.currentText(),
+            page.size_filter.text(),
+            page.sort_order.currentText(),
+        )
+
+    first, search, bookmarks = launch()
+    defaults = ("All Orientations", "All Torrents", "All sizes", "Tracker order")
+    assert all(filters(page) == defaults for page in first.pages)
+    search.sort_order.setCurrentText("Title Z–A")
+    search.orientation_filter.setCurrentText("Portrait")
+    search.status_filter.setCurrentText("Snatched")
+    search.size_filter.checks[0, 500].click()
+    search.size_filter.checks[5000, 10000].click()
+    bookmarks.sort_order.setCurrentText("Largest first")
+    bookmarks.orientation_filter.setCurrentText("Landscape")
+    bookmarks.status_filter.setCurrentText("Grabbed")
+    bookmarks.size_filter.select_large()
+    first.by_kind("Top 10").status_filter.setCurrentText("Bookmarked")
+    first.by_kind("Collages").size_filter.checks[0, 500].click()
+    first.notifications.orientation_filter.setCurrentText("Portrait")
+    expected = {page.kind: filters(page) for page in first.pages}
+    first.close()
+
+    second, search, bookmarks = launch()
+    assert {page.kind: filters(page) for page in second.pages} == expected
+    assert search.size_filter.selected == [(0, 500), (5000, 10000)]
+    assert bookmarks.size_filter.selected == bookmarks.size_filter.large_ranges
+    assert not bookmarks.hide_snatched.isEnabled()
+    for page in second.pages:
+        for bounds, check in page.size_filter.checks.items():
+            assert check.isChecked() == (bounds in page.size_filter.selected)
+
+    rows = [
+        tracker.Torrent(str(n), size, "2", "0", None, None, n)
+        for n, size in enumerate(["100 MB", "2 GB", "6 GB", "30 GB"], 1)
+    ]
+    search.render(tracker.Listing(second.site(), rows, {}))
+    assert filters(search) == expected["Search"]
+    assert all(item.isHidden() for item in search.view.numbers.values())
+    search.update_statuses(second.site(), {1: (True, True), 2: (True, True)})
+    assert all(item.isHidden() for item in search.view.numbers.values())
+    for row in rows:
+        search.display_image((row.number, b"P6\n1 2\n255\nabcdef"))
+    assert search.view.numbers[3].isHidden()
+    search.update_statuses(second.site(), {3: (True, True)})
+    assert [n for n, item in search.view.numbers.items() if not item.isHidden()] == [
+        1,
+        3,
+    ]
+    bookmarks.render(tracker.Listing(second.site(), rows, {}), cached_details={})
+    bookmarks.update_statuses(second.site(), {4: (True, True)})
+    bookmarks.display_image((4, b"P6\n1 1\n255\nabc"))
+    assert not bookmarks.view.numbers[4].isHidden()
+    search.orientation_filter.setCurrentIndex(0)
+    search.status_filter.setCurrentIndex(0)
+    search.size_filter.clear()
+    second.close()
+
+    third, search, bookmarks = launch()
+    expected["Search"] = (*defaults[:3], "Title Z–A")
+    assert {page.kind: filters(page) for page in third.pages} == expected
+    assert not any(check.isChecked() for check in search.size_filter.checks.values())
+    assert bookmarks.size_filter.selected == bookmarks.size_filter.large_ranges
+    search.render(tracker.Listing(third.site(), rows, {}))
+    assert all(not item.isHidden() for item in search.view.numbers.values())
+
+
 def test_window_restore(qtbot, monkeypatch, tmp_path):
     from PySide6.QtGui import QAction
 

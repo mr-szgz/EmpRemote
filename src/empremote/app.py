@@ -604,9 +604,7 @@ class Bookmarks(CachedGrid, TorrentGrid):
             # remaining bookmarks new downloads.
             existing = set(self.view.numbers)
             # Publish membership only after the replacement rows are in place.
-            status = self.status_filter.currentIndex()
             super().reset()
-            self.status_filter.setCurrentIndex(status)
             self.listing = listing
             self.add_rows(listing.rows, index_missing=False)
             if index_missing:
@@ -820,13 +818,7 @@ class Window(QMainWindow):
             self.notifications,
             Top10(self),
         ):
-            if self.settings.contains(f"grids/{page.kind}/layout"):
-                page.layout_mode.setCurrentIndex(
-                    self.settings.value(f"grids/{page.kind}/layout", type=int)
-                )
-                page.sort_order.setCurrentIndex(
-                    self.settings.value(f"grids/{page.kind}/sort", type=int)
-                )
+            page.restore_settings(self.settings)
             self.pages.append(page)
             self.tabs.addTab(page, page.kind)
         self.torrents = Torrents(self)
@@ -940,12 +932,7 @@ class Window(QMainWindow):
         self.settings.setValue("hideSnatched", self.pages[0].hide_snatched.isChecked())
         self.settings.setValue("hideGrabbed", self.pages[0].hide_grabbed.isChecked())
         for page in self.pages:
-            self.settings.setValue(
-                f"grids/{page.kind}/layout", page.layout_mode.currentIndex()
-            )
-            self.settings.setValue(
-                f"grids/{page.kind}/sort", page.sort_order.currentIndex()
-            )
+            page.save_settings(self.settings)
         order = [page.kind for page in self.tab_widgets() if page.kind != "Collage"]
         self.settings.setValue("tabOrder", order)
         active = self.tabs.currentWidget()

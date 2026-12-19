@@ -509,13 +509,14 @@ class SizeFilter(QPushButton):
         self.large_ranges = [bounds for bounds in self.checks if bounds[0] >= 25_000]
 
     def clear(self):
-        for check in self.checks.values():
-            check.setChecked(False)
-        self.update_selection()
+        self.set_ranges([])
 
     def select_large(self):
+        self.set_ranges(self.large_ranges)
+
+    def set_ranges(self, ranges):
         for bounds, check in self.checks.items():
-            check.setChecked(bounds in self.large_ranges)
+            check.setChecked(bounds in ranges)
         self.update_selection()
 
     def update_selection(self):
@@ -660,6 +661,37 @@ class TorrentGrid(Browser):
         self.index_numbers = []
         self.index_position = 0
 
+    def grid_controls(self):
+        return {
+            "layout": self.layout_mode,
+            "sort": self.sort_order,
+            "orientation": self.orientation_filter,
+            "status": self.status_filter,
+        }
+
+    def restore_settings(self, settings):
+        prefix = f"grids/{self.kind}/"
+        for name, control in self.grid_controls().items():
+            if settings.contains(prefix + name):
+                control.setCurrentIndex(settings.value(prefix + name, type=int))
+        if settings.contains(prefix + "sizes"):
+            lower_bounds = settings.value(prefix + "sizes", type=list)
+            self.size_filter.set_ranges(
+                [
+                    bounds
+                    for bounds in self.size_filter.checks
+                    if str(bounds[0]) in lower_bounds
+                ]
+            )
+
+    def save_settings(self, settings):
+        prefix = f"grids/{self.kind}/"
+        for name, control in self.grid_controls().items():
+            settings.setValue(prefix + name, control.currentIndex())
+        settings.setValue(
+            prefix + "sizes", [str(lo) for lo, _ in self.size_filter.selected]
+        )
+
     def reset(self):
         self.listing = None
         self.cached_details = None
@@ -686,8 +718,6 @@ class TorrentGrid(Browser):
         self.view.clear_rows()
         self.update_fetch_button()
         self.title_filter.clear()
-        self.size_filter.clear()
-        self.status_filter.setCurrentIndex(0)
         self.tags.reset()
 
     def showEvent(self, event):

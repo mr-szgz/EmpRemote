@@ -1256,8 +1256,8 @@ def test_grid_size_filter(window, qtbot):
     page.title_filter.setText("16")
     assert visible() == {16}
     page.render(listing)
-    assert sizes_button.text() == "All sizes"
-    assert visible() == set(range(1, len(sizes) + 1))
+    assert sizes_button.text() == "1 to <5 GB"
+    assert visible() == {4, 5}
 
 
 def test_torrent_download_buttons(window, qtbot, monkeypatch, tmp_path):

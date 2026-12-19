@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-19
+
+### Added
+
+- Remembered orientation, torrent status, and size filters independently for Search, Bookmarks, Collages, Notifications, and Top 10 across restarts. Saved size selections include multiple ranges and the 25 GB and up preset.
+
+### Fixed
+
+- Kept size and status filters active when results reload.
+
 ## [0.24.0] - 2026-12-19
 
 ### Added
