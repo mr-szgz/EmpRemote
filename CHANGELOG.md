@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-19
+
+### Fixed
+
+- Fixed an empty Loading torrents dialog that overlapped the startup progress window. Slow history loads now show progress inside the Torrents tab.
+
 ## [0.17.0] - 2026-12-19
 
 ### Added
