@@ -51,6 +51,7 @@ def button(layout, text, slot):
 class CoverDelegate(QStyledItemDelegate):
     width = 208
     masonry = False
+    show_titles = False
 
     def sizeHint(self, option, index):
         icon = index.data(Qt.DecorationRole)
@@ -67,6 +68,19 @@ class CoverDelegate(QStyledItemDelegate):
             option.palette.highlight() if selected else option.palette.alternateBase(),
         )
         icon = index.data(Qt.DecorationRole)
+        if self.show_titles and not icon:
+            painter.save()
+            painter.setPen(
+                option.palette.highlightedText().color()
+                if option.state & QStyle.State_Selected
+                else option.palette.text().color()
+            )
+            painter.drawText(
+                rect.adjusted(10, 8, -10, -8),
+                Qt.AlignCenter | Qt.TextWordWrap | Qt.TextWrapAnywhere,
+                index.data(Qt.AccessibleTextRole),
+            )
+            painter.restore()
         if icon:
             area = rect.adjusted(3, 3, -3, -3) if selected else rect
             pixmap = icon.pixmap(icon.availableSizes()[0])
@@ -332,8 +346,7 @@ class Browser(QWidget):
         self.view.currentItemChanged.connect(lambda: self.window.selection_changed())
         self.view.itemDoubleClicked.connect(self.open_item)
 
-    def add_navigation(self):
-        row = self.row
+    def add_navigation(self, row):
         row.addStretch()
         self.previous = button(row, "Previous", lambda: self.go(self.current - 1))
         self.number = QSpinBox(minimum=1, maximum=999999, prefix="Page ")
@@ -540,6 +553,10 @@ class TorrentGrid(Browser):
         self.index_position = 0
 
     def reset(self):
+        self.listing = None
+        self.clear_grid()
+
+    def clear_grid(self):
         self.index_timer.stop()
         self.index_numbers = []
         self.index_position = 0
@@ -550,11 +567,11 @@ class TorrentGrid(Browser):
         self.title_filter.clear()
         self.size_filter.clear()
         self.tags.reset()
-        self.listing = None
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.index_timer.start()
+        if self.index_numbers:
+            self.index_timer.start()
 
     def show_rows(self, listing):
         self.add_rows(listing.rows)
@@ -579,7 +596,7 @@ class TorrentGrid(Browser):
                 self.filter_item(number)
         if self.sort_order.currentIndex():
             self.sort_rows()
-        if self.isVisible():
+        if self.index_numbers and self.isVisible():
             self.index_timer.start()
 
     def sort_rows(self):

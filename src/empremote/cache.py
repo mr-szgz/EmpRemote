@@ -2,19 +2,22 @@ import json
 from dataclasses import asdict
 from hashlib import sha256
 from threading import Lock
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import urljoin
 
 import duckdb
-import libtorrent as lt
 from platformdirs import user_cache_path
 
 from . import APP
 from .models import Torrent
 
+# Bump when the table layout or serialized payloads change incompatibly.
+CACHE_SCHEMA_VERSION = 2
+
 
 def cache_path():
     return (
-        user_cache_path(APP, appauthor=False, ensure_exists=True) / "empremote.duckdb"
+        user_cache_path(APP, appauthor=False, ensure_exists=True)
+        / f"empremote-v{CACHE_SCHEMA_VERSION}.duckdb"
     )
 
 
@@ -49,62 +52,23 @@ class Cache:
             CREATE TABLE IF NOT EXISTS torrent_files (source VARCHAR PRIMARY KEY, data BLOB);
             CREATE TABLE IF NOT EXISTS torrents (
                 account VARCHAR, id BIGINT, title VARCHAR, size VARCHAR,
-                seeds VARCHAR, peers VARCHAR, PRIMARY KEY(account,id)
+                seeds VARCHAR, peers VARCHAR, uploaded VARCHAR, PRIMARY KEY(account,id)
             );
-            ALTER TABLE torrents ADD COLUMN IF NOT EXISTS uploaded VARCHAR;
             CREATE TABLE IF NOT EXISTS bookmarks (
                 account VARCHAR, page INTEGER, position INTEGER, id BIGINT,
-                PRIMARY KEY(account,id)
+                cover VARCHAR, download VARCHAR, PRIMARY KEY(account,id)
             );
-            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS cover VARCHAR;
-            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS download VARCHAR;
             CREATE TABLE IF NOT EXISTS bookmark_accounts (
                 host VARCHAR PRIMARY KEY, account VARCHAR
             );
-            INSERT OR IGNORE INTO bookmark_accounts
-                SELECT split_part(account,'/',1), min(account) FROM bookmarks
-                GROUP BY 1 HAVING count(DISTINCT account)=1;
             CREATE TABLE IF NOT EXISTS collages (
                 account VARCHAR, page INTEGER, position INTEGER, title VARCHAR,
                 titles VARCHAR[], PRIMARY KEY(account,page,position)
             );
-        """)
-
-        if not self.db.execute(
-            "SELECT count(*) FROM duckdb_tables() WHERE table_name='torrent_sources'"
-        ).fetchone()[0]:
-            self.index_torrent_sources()
-
-        # Older bookmark indexes stored tags as a comma-separated string.
-        self.db.execute("""
-            UPDATE details SET payload = json_merge_patch(payload,
-                json_object('properties', json_object('Tags',
-                    list_filter(string_split(json_extract_string(payload,
-                        '$.properties.Tags'), ', '), lambda s: s != ''))))
-            WHERE json_type(payload, '$.properties.Tags') = 'VARCHAR'
-        """)
-
-    def index_torrent_sources(self):
-        # Existing file keys are irreversible URL hashes. EMP embeds the group URL in comment.
-        self.db.begin()
-        self.db.execute("""
-            CREATE TABLE torrent_sources (
+            CREATE TABLE IF NOT EXISTS torrent_sources (
                 site VARCHAR, id BIGINT, source VARCHAR, payload VARCHAR, PRIMARY KEY(site,id)
-            )
+            );
         """)
-        with self.db.cursor() as reader:
-            reader.execute("SELECT source,data FROM torrent_files")
-            while batch := reader.fetchmany(64):
-                entries = []
-                for source, data in batch:
-                    url = urlsplit(lt.bdecode(data)[b"comment"].decode())
-                    number = int(parse_qs(url.query)["id"][0])
-                    entries.append((f"{url.scheme}://{url.netloc}", number, source))
-                self.db.executemany(
-                    "INSERT OR IGNORE INTO torrent_sources(site,id,source) VALUES (?,?,?)",
-                    entries,
-                )
-        self.db.commit()
 
     def store_sources(self, site, rows):
         sources = {row.number: row for row in rows if row.download}

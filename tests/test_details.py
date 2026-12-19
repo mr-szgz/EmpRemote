@@ -57,22 +57,14 @@ def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
     session.assert_not_called()
 
 
-def test_existing_file_without_listing(tmp_path, monkeypatch):
-    import duckdb
-
-    path = tmp_path / "cache.duckdb"
-    with duckdb.connect(str(path)) as db:
-        db.execute("CREATE TABLE torrent_files(source VARCHAR PRIMARY KEY,data BLOB)")
-        db.execute(
-            "INSERT INTO torrent_files VALUES (?,?)",
-            [key(SITE + "/download"), torrent_file()],
-        )
-    cache = app.Cache(path)
+def test_updated_listing_reuses_cached_file(tmp_path, monkeypatch):
+    cache = app.Cache(tmp_path / "cache.duckdb")
+    cache.store_sources(
+        SITE, [tracker.Torrent("Demo", "1 KiB", "1", "1", "/download", "", 17)]
+    )
+    cache.store_torrent_by_key(key(SITE + "/download"), torrent_file())
     session = Mock()
     monkeypatch.setattr(tracker, "session", session)
-    data = details.lookup(cache, SITE, 17, report=Mock())
-    assert data.title == "Demo Unicode ✓"
-    assert "Seeders" not in data.properties
     # A new listing URL must not orphan a file cached with the old URL.
     cache.store_sources(
         SITE, [tracker.Torrent("Demo", "1 KiB", "3", "1", "/updated", "", 17)]
@@ -503,17 +495,12 @@ def test_open_from_list(window, qtbot, index):
     rows = [("Collection", [row])] if index == 1 else [row]
     tab.render(tracker.Listing(SITE, rows, {}))
     w.tabs.setCurrentWidget(tab)
-    item = tab.view.item(0) if index != 1 else tab.view.topLevelItem(0)
-    if index == 1:
-        item = item.child(0)
+    item = tab.view.item(0)
     tab.view.setCurrentItem(item)
     qtbot.waitUntil(lambda: w.details.data is not None)
     assert w.details.data.number == 17
     stale = w.details.generation
-    if index != 1:
-        tab.view.itemDoubleClicked.emit(item)
-    else:
-        tab.view.itemDoubleClicked.emit(item, 0)
+    tab.view.itemDoubleClicked.emit(item)
     assert w.tabs.currentWidget().number == 17
     w.tabs.setCurrentWidget(w.status_page)
     w.details.receive(stale, None)
@@ -745,16 +732,43 @@ def test_shared_grid_tags(window, qtbot):
     assert not tags.included
 
 
-def test_collage_grid(window, qtbot):
+def test_collage_grid(window, qtbot, monkeypatch):
     collages = window.pages[1]
     rows = grid_listing(window, [17]).rows
-    collages.render(tracker.Listing(window.site(), [("Collection", rows)], {}))
+    other = grid_listing(window, [17, 18]).rows
+    fetch = Mock(
+        return_value=tracker.Listing(
+            window.site() + tracker.COLLAGES,
+            [("Collection", rows), ("Other", other)],
+            {},
+        )
+    )
+    monkeypatch.setattr(tracker, "fetch", fetch)
     window.tabs.setCurrentWidget(collages)
-    collages.view.itemDoubleClicked.emit(collages.view.topLevelItem(0), 0)
+    assert not window.job.isActive()
+    fetch.assert_not_called()
+    assert not collages.fetch_button.isEnabled()
+    assert not collages.index_button.isEnabled()
+    collages.refresh_button.click()
+    qtbot.waitUntil(lambda: not window.job.isActive())
+    fetch.assert_called_once()
+    assert list(collages.view.numbers) == [17, 18]
+    assert collages.count_label.text() == "2 torrents"
+    assert not collages.index_numbers
+    assert not collages.index_timer.isActive()
+    assert not collages.index_job.isActive()
+    assert collages.index_button.isEnabled()
+    collages.collection.setCurrentText("Collection")
+    assert list(collages.view.numbers) == [17]
+    assert collages.count_label.text() == "1 torrent"
+    assert not collages.index_button.isEnabled()
+    collages.open_button.click()
     grid = window.tabs.currentWidget()
     assert isinstance(grid, app.TorrentGrid)
     assert window.tabs.tabText(window.tabs.currentIndex()) == "Collection"
-    qtbot.waitUntil(lambda: grid.tags.index == {"demo": {17}})
+    assert not grid.index_timer.isActive()
+    assert not grid.index_numbers
+    assert grid.tags.index == {"demo": {17}}
     grid.view.selectAll()
     assert grid.selected() == rows
     assert grid.download.isEnabled()
@@ -762,6 +776,32 @@ def test_collage_grid(window, qtbot):
     assert window.tabs.currentWidget().number == 17
     window.close_tab(grid)
     assert window.tabs.indexOf(grid) == -1
+
+
+def test_collage_indexes_only_on_request(window, qtbot):
+    store_fixture(window, 18, "")
+    page = window.pages[1]
+    rows = grid_listing(window, [17, 18]).rows
+    page.render(tracker.Listing(window.site(), [("Collection", rows)], {}))
+    window.tabs.setCurrentWidget(page)
+    page.collection.setCurrentIndex(1)
+    page.open_button.click()
+    grid = window.tabs.currentWidget()
+    assert grid.tags.indexed == {17}
+    assert not grid.index_numbers
+    assert not grid.index_timer.isActive()
+    grid.index_button.click()
+    assert grid.index_job.total == 1
+    qtbot.waitUntil(lambda: not grid.index_job.isActive())
+    assert grid.tags.indexed == {17, 18}
+    assert not grid.index_button.isEnabled()
+    window.close_tab(grid)
+    assert not page.index_job.isActive()
+    page.view.setCurrentItem(page.view.item(0))
+    window.tabs.setCurrentWidget(window.status_page)
+    window.tabs.setCurrentWidget(page)
+    assert not window.details.delay.isActive()
+    assert not page.index_timer.isActive()
 
 
 def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):

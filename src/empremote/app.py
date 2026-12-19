@@ -21,8 +21,6 @@ from PySide6.QtWidgets import (
     QTabBar,
     QTabWidget,
     QToolButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -39,18 +37,70 @@ from .torrents import DetailDock, Torrents, TorrentTab
 from .updates import UpdateDialog
 
 
-class Collages(Browser):
+class Collage(TorrentGrid):
+    kind = "Collage"
+    index_title = "Index collage details"
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.view.covers.show_titles = True
+        self.row.addStretch()
+        self.count_label = QLabel()
+        self.row.addWidget(self.count_label)
+        self.index_button = QPushButton("Index Details")
+        self.footer.insertWidget(2, self.index_button)
+        self.index_button.clicked.connect(self.index_missing)
+        self.index_job.finished.connect(self.update_index_button)
+        self.update_count()
+
+    def reset(self):
+        super().reset()
+        self.update_count()
+
+    def show_rows(self, listing):
+        self.add_rows(listing.rows, index_missing=False)
+        self.update_count()
+
+    def update_count(self):
+        count = self.view.count()
+        self.count_label.setText("1 torrent" if count == 1 else f"{count:,} torrents")
+        self.update_index_button()
+
+    def update_index_button(self):
+        self.index_button.setEnabled(
+            not self.index_job.isActive()
+            and any(n not in self.tags.indexed for n in self.view.numbers)
+        )
+
+    def index_missing(self):
+        self.index_numbers = [
+            n for n in self.view.numbers if n not in self.tags.indexed
+        ]
+        self.start_index()
+        self.update_index_button()
+
+
+class Collages(Collage):
     kind = "Collages"
 
     def __init__(self, window):
         super().__init__(window)
-        button(self.row, "Refresh", self.refresh)
-        self.view = QTreeWidget(alternatingRowColors=True)
-        self.view.setHeaderLabels(["Subscribed collages"])
-        self.view.setExpandsOnDoubleClick(False)
-        self.body.addWidget(self.view, 1)
-        self.connect_view()
-        self.add_navigation()
+        self.collection = QComboBox()
+        self.collection.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.collection.currentIndexChanged.connect(self.select_collection)
+        self.open_button = QPushButton("Open in New Tab")
+        self.open_button.clicked.connect(self.open_collection)
+        selector = QHBoxLayout()
+        selector.addWidget(self.collection, 1)
+        selector.addWidget(self.open_button)
+        self.body.insertLayout(1, selector)
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.clicked.connect(self.refresh)
+        self.footer.insertWidget(1, self.refresh_button)
+        self.add_navigation(selector)
+        self.reset()
 
     def refresh(self):
         self.request(
@@ -58,37 +108,38 @@ class Collages(Browser):
         )
 
     def reset(self):
-        self.listing = None
-        self.view.clear()
+        super().reset()
         self.reset_navigation()
+        self.collection.clear()
+        self.collection.addItem("All subscribed collages")
+        self.collection.setEnabled(False)
+        self.open_button.setEnabled(False)
 
     def show_rows(self, listing):
         self.update_navigation(listing)
-        self.window.cache.store_sources(
-            self.window.site(), (row for _, rows in listing.rows for row in rows)
+        self.collection.addItems([title for title, _ in listing.rows])
+        self.collection.setEnabled(bool(listing.rows))
+        self.select_collection(0)
+
+    def select_collection(self, index):
+        if self.listing is None:
+            return
+        self.clear_grid()
+        self.open_button.setEnabled(index > 0)
+        rows = (
+            self.listing.rows[index - 1][1]
+            if index
+            else [row for _, torrents in self.listing.rows for row in torrents]
         )
-        for title, torrents in listing.rows:
-            group = QTreeWidgetItem(self.view, [title])
-            for torrent in torrents:
-                item = QTreeWidgetItem(group, [torrent.title])
-                item.setData(0, Qt.UserRole, torrent.number)
+        self.add_rows(rows, index_missing=False)
+        self.update_count()
 
-    def item_id(self, item):
-        return item.data(0, Qt.UserRole)
-
-    def open_item(self, item, column):
-        if item.parent():
-            self.window.open_torrent(self.item_id(item))
-        else:
-            title, rows = self.listing.rows[self.view.indexOfTopLevelItem(item)]
-            tab = Collage(self.window)
-            tab.render(tracker.Listing(self.listing.url, rows, {}))
-            self.window.add_closable(tab, title)
-            self.window.tabs.setCurrentWidget(tab)
-
-
-class Collage(TorrentGrid):
-    kind = "Collage"
+    def open_collection(self):
+        title, rows = self.listing.rows[self.collection.currentIndex() - 1]
+        tab = Collage(self.window)
+        tab.render(tracker.Listing(self.listing.url, rows, {}))
+        self.window.add_closable(tab, title)
+        self.window.tabs.setCurrentWidget(tab)
 
 
 class Search(TorrentGrid):
@@ -104,7 +155,7 @@ class Search(TorrentGrid):
         self.row.insertWidget(1, self.query, 1)
         self.query.returnPressed.connect(self.search)
         button(self.row, "Search", self.search)
-        self.add_navigation()
+        self.add_navigation(self.row)
 
     def reset(self):
         super().reset()
@@ -478,11 +529,13 @@ class Window(QMainWindow):
         tab = self.tabs.widget(index)
         if tab in (self.torrents, self.preferences):
             tab.refresh()
-        self.selection_changed()
+        if isinstance(tab, Collage):
+            self.details.select(None)
+        else:
+            self.selection_changed()
         if (
-            isinstance(tab, Browser)
-            and tab.kind in ("Bookmarks", "Collages")
-            and not (isinstance(tab, Bookmarks) and tab.pages_job.isActive())
+            isinstance(tab, Bookmarks)
+            and not tab.pages_job.isActive()
             and not tab.listing
         ):
             tab.refresh()
@@ -501,7 +554,7 @@ class Window(QMainWindow):
 
 
 def start_instance():
-    path = cache_path().with_suffix(".lock")
+    path = cache_path().with_name("empremote.lock")
     name = f"{APP}-{sha256(str(path).encode()).hexdigest()[:24]}"
     # Serialize launches until the first process is listening for restore requests.
     startup = QLockFile(str(path.with_suffix(".startup.lock")))

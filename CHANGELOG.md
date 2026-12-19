@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-18
+
+### Changed
+
+- Collages now uses the Bookmarks grid with sorting, filters, selection, and downloads. Browse all subscribed collages together or open one in a separate tab.
+- Opening Collages no longer loads listings or indexes torrents. Use Refresh to load listings, Fetch Images to get covers, and Index Details to index missing details. Tiles show titles until covers are available.
+
+### Fixed
+
+- Fixed Fetch Images failures caused by older bookmarks with missing download links. EmpRemote starts with a fresh cache and leaves the old file on disk. Refresh Bookmarks to repopulate the cache.
+
 ## [0.9.0] - 2026-12-18
 
 ### Added

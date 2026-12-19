@@ -509,19 +509,42 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     assert second.size() == first.size()
 
 
-def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
+def test_schema_change_ignores_old_cache(monkeypatch, tmp_path):
     import duckdb
 
-    with duckdb.connect(str(app.cache_path())) as db:
-        db.execute("""
-            CREATE TABLE bookmarks(account VARCHAR,page INTEGER,position INTEGER,id BIGINT,PRIMARY KEY(account,id));
-            INSERT INTO bookmarks SELECT 'test.invalid/1', i//50, i%50, i FROM range(1,3001) t(i);
-            CREATE TABLE torrents(account VARCHAR,id BIGINT,title VARCHAR,size VARCHAR,seeds VARCHAR,peers VARCHAR,PRIMARY KEY(account,id));
-            INSERT INTO torrents SELECT account,id,'Saved','1 GiB','2','1' FROM bookmarks;
-            CREATE TABLE details(site VARCHAR,id BIGINT,payload VARCHAR,fetched TIMESTAMP,PRIMARY KEY(site,id));
-            INSERT INTO details SELECT 'https://test.invalid',id,
-                '{"properties":{"Tags":"saved"},"cover":null}',now()-INTERVAL '1 year' FROM bookmarks;
-        """)
+    from empremote import cache
+
+    monkeypatch.setattr(cache, "user_cache_path", lambda *args, **kwargs: tmp_path)
+    legacy = tmp_path / "empremote.duckdb"
+    with duckdb.connect(str(legacy)) as db:
+        db.execute("CREATE TABLE bookmarks AS SELECT 17 AS id")
+
+    current = cache.Cache(cache.cache_path())
+    assert current.bookmark_rows("test.invalid") == []
+    page = listing(Mock(), current)
+    assert current.bookmark_rows("test.invalid") == page.rows
+    current.db.close()
+
+    monkeypatch.setattr(cache, "CACHE_SCHEMA_VERSION", cache.CACHE_SCHEMA_VERSION + 1)
+    fresh = cache.Cache(cache.cache_path())
+    assert fresh.bookmark_rows("test.invalid") == []
+    fresh.db.close()
+
+
+def test_restart_with_cached_bookmarks(qtbot, monkeypatch, tmp_path):
+    cache = app.Cache(app.cache_path())
+    cache.store_bookmarks(
+        "test.invalid/1",
+        [
+            tracker.Torrent("Saved", "1 GiB", "2", "1", f"/get/{i}", None, i)
+            for i in range(1, 3001)
+        ],
+    )
+    cache.db.execute("""
+        INSERT INTO details SELECT 'https://test.invalid',id,
+            '{"properties":{"Tags":["saved"]},"cover":null}',now()-INTERVAL '1 year' FROM bookmarks;
+    """)
+    cache.db.close()
     settings = QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat)
     settings.setValue("site", SITE)
     settings.setValue("tabOrder", ["Status", "3001", "Bookmarks"])
@@ -539,6 +562,7 @@ def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
     assert "3001" not in [tab.kind for tab in window.tab_widgets()]
     assert list(page.view.numbers) == list(range(1, 3001))
     assert len(page.tags.index["saved"]) == 3000
+    assert window.cache.source_ids(SITE) == set(range(1, 3001))
     assert page.index_numbers == []
     window.show()
     window.tabs.setCurrentWidget(page)
