@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-18
+
 ### Added
 
 - Added sorting by size, title, and upload date to every torrent grid, with an option to restore tracker order.
@@ -28,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Excluded the file table header from the Files list and file counts in Torrent Details.
+- Stopped EmpRemote from downloading other bookmarks when removing a favourite.
+- Kept cached torrent files accessible after clearing torrent listings.
+- Skipped history entries and saved tabs that lacked both a download link and a cached file.
 
 ## [0.8.0] - 2026-12-18
 

@@ -176,7 +176,19 @@ class Bookmarks(TorrentGrid):
         previous = self.listing.rows if self.listing else []
         added = len(listing.rows) - len(previous)
         if added < streamed or listing.rows[added:] != previous:
-            self.render(listing)
+            # Removing a favourite changes row positions without making the
+            # remaining bookmarks new downloads.
+            existing = set(self.view.numbers)
+            self.reset()
+            self.listing = listing
+            self.add_rows(listing.rows, index_missing=False)
+            if index_missing:
+                self.index_numbers.extend(
+                    n
+                    for n in self.view.numbers
+                    if n not in existing and n not in self.tags.indexed
+                )
+            self.update_count()
             return
         self.listing = listing
         if added > streamed:
@@ -309,16 +321,24 @@ class Window(QMainWindow):
             self.pages[2].field.setCurrentIndex(
                 self.settings.value("searchMode", type=int)
             )
+        self.pages[0].restore()
         if self.settings.contains("tabOrder"):
-            for index, kind in enumerate(self.settings.value("tabOrder", type=list)):
+            available = self.cache.source_ids(self.site())
+            order = [
+                kind
+                for kind in self.settings.value("tabOrder", type=list)
+                if not kind.isdecimal() or int(kind) in available
+            ]
+            for index, kind in enumerate(order):
                 if kind == "Settings":
                     self.add_closable(self.preferences, kind)
                 if kind.isdecimal():
                     self.add_torrent(int(kind))
                 self.tabs.tabBar().moveTab(self.tabs.indexOf(self.by_kind(kind)), index)
-            self.tabs.setCurrentWidget(self.by_kind(self.settings.value("activeTab")))
+            active = self.settings.value("activeTab")
+            if active in order:
+                self.tabs.setCurrentWidget(self.by_kind(active))
             self.details.content.restoreState(self.settings.value("detailsLayout"))
-        self.pages[0].restore()
         self.tabs.currentChanged.connect(self.open_tab)
         self.open_tab(self.tabs.currentIndex())
 

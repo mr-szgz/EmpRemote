@@ -40,6 +40,23 @@ def test_lookup(monkeypatch, tmp_path):
     assert cache.history(SITE) == [(17, data.title)]
 
 
+def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
+    cache = app.Cache(tmp_path / "cache.duckdb")
+    item = tracker.Torrent("Demo", "1 KiB", "3", "1", "/download", "", 17)
+    cache.store_sources(SITE, [item])
+    cache.store_torrent_by_key(key(SITE + item.download), torrent_file())
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
+    assert cache.clear("torrent_sources", report=Mock())["torrent_sources"] == (0, 0)
+    data = details.lookup(cache, SITE, 17, report=Mock())
+    assert cache.history(SITE) == [(17, data.title)]
+    assert cache.source_ids(SITE) == {17}
+    cache.clear("torrent_files", report=Mock())
+    assert cache.history(SITE) == []
+    assert cache.source_ids(SITE) == set()
+    session.assert_not_called()
+
+
 def test_existing_file_without_listing(tmp_path, monkeypatch):
     import duckdb
 
@@ -331,6 +348,16 @@ def test_index_reuses_torrent_and_manual_download(tmp_path, monkeypatch):
         True,
     )
     session.assert_not_called()
+
+
+def test_removed_favourite_does_not_queue_existing_bookmarks(window):
+    page = window.pages[0]
+    page.scanned(grid_listing(window, [18, 19, 20]), index_missing=False)
+    page.scanned(grid_listing(window, [18, 20]))
+    assert page.index_numbers == []
+    assert page.count_label.text() == "2 bookmarks"
+    page.scanned(grid_listing(window, [21, 20]))
+    assert page.index_numbers == [21]
 
 
 def test_automatic_bookmark_scan(window, qtbot, monkeypatch):

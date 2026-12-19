@@ -524,6 +524,8 @@ def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
         """)
     settings = QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat)
     settings.setValue("site", SITE)
+    settings.setValue("tabOrder", ["Status", "3001", "Bookmarks"])
+    settings.setValue("activeTab", "3001")
     monkeypatch.setattr(app, "QSettings", lambda *args: settings)
     monkeypatch.setattr(
         status, "fetch_status", lambda report: ("Online", "Now", [], [])
@@ -534,6 +536,7 @@ def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
     qtbot.addWidget(window)
     page = window.pages[0]
     assert page.count_label.text() == "3,000 bookmarks"
+    assert "3001" not in [tab.kind for tab in window.tab_widgets()]
     assert list(page.view.numbers) == list(range(1, 3001))
     assert len(page.tags.index["saved"]) == 3000
     assert page.index_numbers == []

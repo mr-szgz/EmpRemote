@@ -125,6 +125,15 @@ class Cache:
                 ],
             )
 
+    def source_ids(self, site):
+        with self.db.cursor() as db:
+            return {
+                row[0]
+                for row in db.execute(
+                    "SELECT id FROM torrent_sources WHERE site=?", [site]
+                ).fetchall()
+            }
+
     def torrent_source(self, site, number):
         with self.db.cursor() as db:
             source, payload = db.execute(
@@ -270,7 +279,9 @@ class Cache:
     def history(self, site):
         with self.db.cursor() as db:
             return db.execute(
-                "SELECT id, json_extract_string(payload,'$.title') FROM details WHERE site=? ORDER BY fetched DESC",
+                """SELECT id, json_extract_string(details.payload,'$.title')
+                   FROM details JOIN torrent_sources USING(site,id)
+                   WHERE site=? ORDER BY fetched DESC""",
                 [site],
             ).fetchall()
 
@@ -295,8 +306,9 @@ class Cache:
         stats = {}
         with self.db.cursor() as db:
             for index, (table, (label, expression)) in enumerate(CACHES.items(), 1):
+                count = "count(payload)" if table == "torrent_sources" else "count(*)"
                 stats[table] = db.execute(
-                    f"SELECT count(*),coalesce(sum({expression}),0) FROM {table}"
+                    f"SELECT {count},coalesce(sum({expression}),0) FROM {table}"
                 ).fetchone()
                 report(
                     f"Measured {label.lower()}",
@@ -311,9 +323,18 @@ class Cache:
             db.begin()
             for index, name in enumerate(tables, 1):
                 label = CACHES[name][0]
-                db.execute(f"DELETE FROM {name}")
+                if name == "torrent_sources":
+                    db.execute("UPDATE torrent_sources SET payload=NULL")
+                else:
+                    db.execute(f"DELETE FROM {name}")
                 if name == "bookmarks":
                     db.execute("DELETE FROM bookmark_accounts")
                 report(f"Clearing {label.lower()}", index, len(tables))
+            if table in (None, "torrent_sources", "torrent_files"):
+                # Keep the ID-to-file association for as long as the file exists.
+                db.execute("""
+                    DELETE FROM torrent_sources WHERE payload IS NULL
+                    AND source NOT IN (SELECT source FROM torrent_files)
+                """)
             db.commit()
         return self.measure(report=report)
