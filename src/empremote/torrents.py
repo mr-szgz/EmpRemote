@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QProgressDialog,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QSplitter,
@@ -58,10 +58,22 @@ class HistoryModel(QAbstractTableModel):
         self.future = None
         self.timer = QTimer(self, interval=20)
         self.timer.timeout.connect(self.poll)
-        self.progress = QProgressDialog("", "", 0, 2, tab)
-        self.progress.setCancelButton(None)
-        self.progress.setWindowTitle("Loading torrents")
-        self.progress.setMinimumDuration(500)
+        self.progress = QWidget(tab)
+        progress_row = QHBoxLayout(self.progress)
+        progress_row.setContentsMargins(0, 0, 0, 0)
+        self.message = QLabel()
+        progress_row.addWidget(self.message)
+        bar = QProgressBar()
+        bar.setRange(0, 0)
+        bar.setFixedWidth(100)
+        progress_row.addWidget(bar)
+        self.progress.hide()
+        self.delay = QTimer(self, singleShot=True, interval=500)
+        self.delay.timeout.connect(self.progress.show)
+
+    def stop_progress(self):
+        self.delay.stop()
+        self.progress.hide()
 
     def rowCount(self, parent=None):
         return 0 if parent is not None and parent.isValid() else self.count
@@ -103,14 +115,14 @@ class HistoryModel(QAbstractTableModel):
         self.count = 0
         self.pages.clear()
         self.pending.clear()
-        self.progress.reset()
+        self.stop_progress()
         self.endResetModel()
 
     def refresh(self, site):
         self.clear()
         self.snapshot = HistorySnapshot(self.tab.window.cache.db.cursor(), site)
-        self.progress.setLabelText("Counting torrents (1 of 2)")
-        self.progress.setValue(0)
+        self.message.setText("Counting torrents (1 of 2)")
+        self.delay.start()
         self.request(-1)
 
     def request(self, page):
@@ -140,10 +152,10 @@ class HistoryModel(QAbstractTableModel):
             if self.pages:
                 first = page * self.page_size + 1
                 last = min(first + self.page_size - 1, self.count)
-                self.progress.setLabelText(
+                self.message.setText(
                     f"Loading torrents {first:,} to {last:,} of {self.count:,}"
                 )
-                self.progress.setValue(0)
+                self.delay.start()
         self.future = window.cache_pool.submit(operation)
         self.timer.start()
 
@@ -155,18 +167,17 @@ class HistoryModel(QAbstractTableModel):
         generation, page = self.active
         if generation == self.generation:
             if page == -1 and result:
-                self.progress.setLabelText(
+                self.message.setText(
                     f"Loading first {min(result, self.page_size):,} of {result:,} torrents (2 of 2)"
                 )
-                self.progress.setValue(1)
                 self.beginInsertRows(QModelIndex(), 0, result - 1)
                 self.count = result
                 self.endInsertRows()
                 self.request(0)
             elif page == -1:
-                self.progress.reset()
+                self.stop_progress()
             else:
-                self.progress.reset()
+                self.stop_progress()
                 self.pages[page] = result
                 if len(self.pages) > 3:
                     self.pages.popitem(last=False)
@@ -201,6 +212,7 @@ class Torrents(QWidget):
         self.view.setSelectionMode(QTableView.SingleSelection)
         self.view.setEditTriggers(QTableView.NoEditTriggers)
         self.model = HistoryModel(self)
+        row.addWidget(self.model.progress)
         self.view.setModel(self.model)
         header = self.view.horizontalHeader()
         header.setStretchLastSection(False)

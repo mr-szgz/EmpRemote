@@ -59,6 +59,33 @@ def test_clear_listings_keeps_cached_files(tmp_path, monkeypatch):
     session.assert_not_called()
 
 
+def test_history_progress_stays_in_torrents_tab(window, qtbot):
+    from threading import Event
+
+    tab = window.torrents
+    model = tab.model
+    assert not tab.findChildren(app.QProgressDialog)
+    assert not model.delay.isActive()
+    assert model.progress.isHidden()
+
+    # Hold the query until the delayed indicator appears.
+    ready = Event()
+    window.cache_pool.submit(ready.wait, 5)
+    window.tabs.setCurrentWidget(tab)
+    assert model.delay.isActive()
+    window.tabs.setCurrentWidget(window.status_page)
+    assert not model.delay.isActive()
+    assert model.progress.isHidden()
+    window.tabs.setCurrentWidget(tab)
+    qtbot.waitUntil(model.progress.isVisible)
+    assert not model.progress.isWindow()
+    assert model.message.text() == "Counting torrents (1 of 2)"
+    ready.set()
+    qtbot.waitUntil(lambda: 0 in model.pages)
+    assert model.progress.isHidden()
+    assert not model.delay.isActive()
+
+
 def test_history_pages_follow_scroll(window, qtbot):
     cache = window.cache
     site = window.site()
