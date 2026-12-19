@@ -29,15 +29,20 @@ class Details:
 
 
 def external_links(sources, url, cover):
-    return list(
-        dict.fromkeys(
-            link
-            for link in sources
-            if urlsplit(link).scheme in {"http", "https"}
-            and urlsplit(link).hostname != urlsplit(url).hostname
+    host = urlsplit(url).hostname
+    links = []
+    for link in dict.fromkeys(sources):
+        try:
+            target = urlsplit(link)
+        except ValueError:
+            continue
+        if (
+            target.scheme in {"http", "https"}
+            and target.hostname != host
             and link != cover
-        )
-    )
+        ):
+            links.append(link)
+    return links
 
 
 _lookups = WeakValueDictionary()
@@ -46,7 +51,7 @@ _lookups_lock = Lock()
 
 def lookup(cache, site, number, *, report):
     result = read_torrent(cache, site, number, report)
-    if not stop_requested():
+    if result is not None:
         return result[0]
 
 
@@ -56,12 +61,23 @@ def read_torrent(cache, site, number, report):
     with lock:
         if stop_requested():
             return
-        source, item = cache.torrent_source(site, number)
+        entry = cache.torrent_source(site, number)
+        if entry is None:
+            report(f"Skipped torrent {number} (no download link)")
+            return
+        source, item = entry
         result = torrent_bytes(cache, site, number, source, item, report)
-        if stop_requested():
+        if result is None or stop_requested():
             return
         data, cached = result
-        details = torrent_details(data, site, number, item)
+        try:
+            details = torrent_details(data, site, number, item)
+        except (RuntimeError, KeyError, ValueError, TypeError) as error:
+            cache.discard_torrent(source)
+            report(
+                f"Skipped torrent {number} (invalid metadata, {type(error).__name__})"
+            )
+            return
         cache.store_details(site, number, asdict(details))
         return details, cached
 
@@ -122,7 +138,7 @@ def index_detail(cache, site, number, index, total, *, report):
         report(f"Torrent {number} - {message}", index, total)
 
     result = read_torrent(cache, site, number, progress)
-    if stop_requested():
+    if result is None or stop_requested():
         return
     report(f"Indexed torrent {number}", index + 1, total)
     return result

@@ -1,8 +1,11 @@
+from http.client import HTTPException
 from threading import Lock
 from time import sleep
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 from weakref import WeakValueDictionary
+
+from PySide6.QtGui import QImage
 
 from .jobs import stop_requested
 
@@ -22,12 +25,23 @@ def read_image(cache, url, number, done, total, report):
     if data is not None:
         report(f"Cached thumbnail for torrent {number}", done + 1, total)
         return data, True
-    report(f"GET {urlsplit(url).hostname} for torrent {number}", done, total)
     sleep(0.5)
     if stop_requested():
         return
-    with urlopen(url, timeout=20) as response:
-        data = response.read()
-        report(f"HTTP {response.status} received {len(data):,} bytes", done + 1, total)
-        cache.store_thumbnail(url, data)
-        return data, False
+    try:
+        report(f"GET {urlsplit(url).hostname} for torrent {number}", done, total)
+        with urlopen(url, timeout=20) as response:
+            data = response.read()
+    except (OSError, HTTPException, ValueError) as error:
+        report(
+            f"Skipped image for torrent {number} ({type(error).__name__})",
+            done + 1,
+            total,
+        )
+        return
+    if QImage.fromData(data).isNull():
+        report(f"Skipped invalid image for torrent {number}", done + 1, total)
+        return
+    report(f"HTTP {response.status} received {len(data):,} bytes", done + 1, total)
+    cache.store_thumbnail(url, data)
+    return data, False

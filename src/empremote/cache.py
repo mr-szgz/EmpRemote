@@ -143,10 +143,13 @@ class Cache(QObject):
 
     def torrent_source(self, site, number):
         with self.db.cursor() as db:
-            source, payload = db.execute(
+            row = db.execute(
                 "SELECT source,payload FROM torrent_sources WHERE site=? AND id=?",
                 [site, number],
             ).fetchone()
+        if row is None:
+            return
+        source, payload = row
         return source, Torrent(**json.loads(payload)) if payload is not None else None
 
     def thumbnail(self, url):
@@ -187,6 +190,10 @@ class Cache(QObject):
             db.execute(
                 "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [source, data]
             )
+
+    def discard_torrent(self, source):
+        with self.write_lock, self.db.cursor() as db:
+            db.execute("DELETE FROM torrent_files WHERE source=?", [source])
 
     def store_notifications(self, listing):
         rows = [(name, row) for name, group in listing.rows for row in group]

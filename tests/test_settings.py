@@ -121,7 +121,7 @@ def test_media_scan():
     assert scan_links(
         [url, url, "https://media.invalid/movie.mp4", "https://media.invalid/about"],
         report=Mock(),
-    ) == [url]
+    ) == ([url], 0)
 
 
 def test_shared_worker_limit(qtbot):

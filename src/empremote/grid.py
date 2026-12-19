@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from . import NO_PROFILE, tracker
 from .details import index_detail, lookup
 from .images import image
-from .jobs import Job, stop_requested
+from .jobs import Job
 from .tags import Tags
 
 
@@ -252,14 +252,14 @@ def fetch_cover(cache, site, number, url, done, total, *, report):
             report(f"Torrent {number} - {message}", done, total)
 
         details = lookup(cache, site, number, report=progress)
-        if stop_requested():
+        if details is None:
             return
         url = details.cover
         if not url:
             report(f"No cover for torrent {number}", done + 1, total)
             return number, None
     result = image(cache, url, number, done, total, report=report)
-    if not stop_requested():
+    if result is not None:
         return number, result[0]
 
 
@@ -294,10 +294,11 @@ class TorrentBatch(QObject):
             worker.finished.connect(self.worker_finished)
             worker.run(f"{title} · Worker {index + 1}")
 
-    def processed(self, number):
+    def processed(self, number, skipped):
         self.done += 1
+        action = "Skipped" if skipped else "Processed"
         self.activity.update_task(
-            self, f"Processed torrent {number}", self.done, self.total
+            self, f"{action} torrent {number}", self.done, self.total
         )
 
     def worker_finished(self):
@@ -330,8 +331,8 @@ class TorrentWorker(Job):
         return partial(self.operation, *item, self.batch.done, self.batch.total)
 
     def advance_item(self, result):
-        delay = self.apply_result(result)
-        self.batch.processed(self.number)
+        delay = 0 if result is None else self.apply_result(result)
+        self.batch.processed(self.number, result is None)
         if self.items:
             return self.next_item(), delay
 

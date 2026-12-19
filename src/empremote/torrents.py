@@ -352,6 +352,8 @@ class DetailDock(QDockWidget):
         if generation != self.generation:
             self.delay.start()
             return
+        if data is None:
+            return
         self.data = data
         current = self.window.tabs.currentWidget()
         in_tab = isinstance(current, TorrentTab)
@@ -404,10 +406,12 @@ class DetailDock(QDockWidget):
             self.scanned,
         )
 
-    def scanned(self, urls):
-        self.window.cache.store_previews(self.data.links, urls)
+    def scanned(self, result):
+        urls, skipped = result
+        if not skipped:
+            self.window.cache.store_previews(self.data.links, urls)
         self.show_previews(urls)
-        if not urls:
+        if not urls and not skipped:
             self.window.statusBar().showMessage("No supported images", 4000)
 
     def show_previews(self, urls):
@@ -437,11 +441,12 @@ class DetailDock(QDockWidget):
             return partial(image, self.window.cache, url, self.number, done, len(urls))
 
         def advance(result):
-            pixmap = QPixmap()
-            pixmap.loadFromData(result[0])
-            self.properties.show_image(index, pixmap)
-            if isinstance(current, TorrentTab):
-                current.gallery.display(index, pixmap)
+            if result is not None:
+                pixmap = QPixmap()
+                pixmap.loadFromData(result[0])
+                self.properties.show_image(index, pixmap)
+                if isinstance(current, TorrentTab):
+                    current.gallery.display(index, pixmap)
             if pending:
                 return operation(), 0
 
@@ -471,6 +476,8 @@ class DetailDock(QDockWidget):
     def display(self, generation, result):
         if generation != self.generation:
             self.load_cover()
+            return
+        if result is None:
             return
         data, _ = result
         pixmap = QPixmap()

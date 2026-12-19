@@ -167,13 +167,14 @@ def test_download_torrents(monkeypatch, tmp_path):
     data = listing(client, cache)
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     client.get.return_value.headers = {"content-disposition": "attachment"}
-    client.get.return_value.content = b"sample"
+    blob = b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee"
+    client.get.return_value.content = blob
     assert (
         tracker.download_torrents(data, data.rows, tmp_path, report=Mock(), cache=cache)
         == 1
     )
     client.post.assert_not_called()
-    assert (tmp_path / "123.torrent").read_bytes() == b"sample"
+    assert (tmp_path / "123.torrent").read_bytes() == blob
     assert client.get.call_args.args[0] == SITE + "/torrents.php?action=download&id=123"
 
 

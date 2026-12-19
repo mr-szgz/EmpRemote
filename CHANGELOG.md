@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a startup issue where unreachable image hosts could stop all background workers. Cover and preview downloads now skip unavailable images and continue through the queue.
+- Fixed link scans and torrent indexing so one broken item no longer stops the batch. Missing items remain eligible for later scans.
+- Fixed torrent downloads to skip unavailable or invalid files and count only files saved.
+
 ## [0.16.0] - 2026-12-18
 
 ### Added

@@ -1,9 +1,11 @@
 from collections import deque
+from http.client import HTTPException
 from threading import Lock
 from time import sleep
 from urllib.parse import urlsplit
 
 from gallery_dl import config, extractor
+from gallery_dl.exception import GalleryDLException
 from gallery_dl.extractor.message import Message
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
@@ -19,6 +21,7 @@ def scan_links(links, *, report):
     pending = deque(dict.fromkeys(links))
     seen = set()
     results = {}
+    skipped = 0
     with (
         _scan_lock,
         config.apply(
@@ -32,29 +35,45 @@ def scan_links(links, *, report):
             if link in seen:
                 continue
             seen.add(link)
-            source = extractor.find(link)
-            if source is not None and (
-                source.category == "directlink"
-                or source.subcategory in {"image", "gallery", "album", "post", "status"}
-            ):
+            try:
+                scan_link(link, seen, pending, results, report)
+            except (
+                GalleryDLException,
+                HTTPException,
+                OSError,
+                ValueError,
+                KeyError,
+            ) as error:
+                skipped += 1
                 report(
-                    f"Scanning {source.category} on {urlsplit(link).hostname}",
-                    len(seen) - 1,
+                    f"Skipped link {len(seen)} ({type(error).__name__})",
+                    len(seen),
                     len(seen) + len(pending),
                 )
-                if source.category != "directlink":
-                    sleep(1)
-                for kind, url, meta in source:
-                    if stop_requested():
-                        return
-                    if kind == Message.Queue and url not in seen:
-                        pending.append(url)
-                    elif (
-                        kind == Message.Url and meta["extension"].lower() in IMAGE_TYPES
-                    ):
-                        results[url] = None
             report(f"Found {len(results)} images", len(seen), len(seen) + len(pending))
-    return list(results)
+    return list(results), skipped
+
+
+def scan_link(link, seen, pending, results, report):
+    source = extractor.find(link)
+    if source is not None and (
+        source.category == "directlink"
+        or source.subcategory in {"image", "gallery", "album", "post", "status"}
+    ):
+        report(
+            f"Scanning {source.category} on {urlsplit(link).hostname}",
+            len(seen) - 1,
+            len(seen) + len(pending),
+        )
+        if source.category != "directlink":
+            sleep(1)
+        for kind, url, meta in source:
+            if stop_requested():
+                return
+            if kind == Message.Queue and url not in seen:
+                pending.append(url)
+            elif kind == Message.Url and meta["extension"].lower() in IMAGE_TYPES:
+                results[url] = None
 
 
 class Gallery(QListWidget):

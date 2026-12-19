@@ -6,6 +6,7 @@ from time import sleep
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from weakref import WeakValueDictionary
 
+import libtorrent as lt
 from bs4 import BeautifulSoup
 
 from .auth import session
@@ -400,14 +401,31 @@ def torrent_bytes(cache, site, number, source, item, report):
         if data is not None:
             report(f"Cached torrent {number}")
             return data, True
-        url = urljoin(site, item.download)
+        if item is None:
+            report(f"Skipped torrent {number} (no download link)")
+            return
         report(f"GET torrents.php download torrent {number}")
         with session() as client:
-            response = client.get(url, timeout=30, allow_redirects=False)
+            try:
+                response = client.get(
+                    urljoin(site, item.download), timeout=30, allow_redirects=False
+                )
+            except (OSError, ValueError) as error:
+                report(f"Skipped torrent {number} ({type(error).__name__})")
+                return
             if stop_requested():
                 return
-            response.headers["content-disposition"]
+            if "content-disposition" not in response.headers:
+                report(
+                    f"Skipped torrent {number} (HTTP {response.status_code}, no attachment)"
+                )
+                return
             data = response.content
+        try:
+            lt.load_torrent_buffer(data)
+        except RuntimeError:
+            report(f"Skipped invalid torrent {number}")
+            return
         cache.store_torrent_by_key(source, data)
         report(f"HTTP {response.status_code} received {len(data):,} bytes")
         return data, False
@@ -416,10 +434,19 @@ def torrent_bytes(cache, site, number, source, item, report):
 def download_torrents(listing, items, folder, *, report, cache, open_after=False):
     site = urljoin(listing.url, "/").rstrip("/")
     cache.store_sources(site, items)
+    saved = 0
     for index, item in enumerate(items):
         if stop_requested():
             return
-        source, row = cache.torrent_source(site, item.number)
+        entry = cache.torrent_source(site, item.number)
+        if entry is None:
+            report(
+                f"Skipped torrent {item.number} (no download link)",
+                index + 1,
+                len(items),
+            )
+            continue
+        source, row = entry
         result = torrent_bytes(
             cache,
             site,
@@ -430,6 +457,8 @@ def download_torrents(listing, items, folder, *, report, cache, open_after=False
         )
         if stop_requested():
             return
+        if result is None:
+            continue
         data, _ = result
         path = folder / f"{item.number}.torrent"
         copy = 1
@@ -440,8 +469,9 @@ def download_torrents(listing, items, folder, *, report, cache, open_after=False
             file.write(data)
         if open_after:
             os.startfile(path)
+        saved += 1
         report(f"Saved torrent {item.number}", index + 1, len(items))
-    return len(items)
+    return saved
 
 
 def search_url(site, field, query):

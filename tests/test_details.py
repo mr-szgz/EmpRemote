@@ -1579,6 +1579,126 @@ def test_interrupt_background_images(window, qtbot, monkeypatch, action):
     assert not window.background_images.queue
 
 
+def test_background_skips_unreachable_covers(window, qtbot, monkeypatch):
+    from http.client import RemoteDisconnected
+    from urllib.error import URLError
+
+    from empremote import images
+
+    rows = grid_listing(window, range(40, 45)).rows
+    for row in rows:
+        row.cover = SITE + f"/{row.number}"
+    window.cache.store_sources(window.site(), rows)
+    window.preferences.image_threads.setValue(3)
+    data = b"P6\n1 1\n255\nabc"
+
+    def fetch(url, timeout):
+        if url.endswith(("/40", "/41")):
+            raise URLError("getaddrinfo failed")
+        if url.endswith("/42"):
+            raise RemoteDisconnected()
+        return nullcontext(
+            Mock(status=200, read=lambda: b"<html>" if url.endswith("/43") else data)
+        )
+
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(images, "urlopen", fetch)
+    background = window.background_images
+    window.preferences.background_images.click()
+    window.preferences.save()
+    qtbot.waitUntil(lambda: window.cache.thumbnail(rows[-1].cover) == data)
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert background.batch.done == 5
+    assert "Failed" not in window.activity.log.toPlainText()
+    assert "Skipped image" in window.activity.log.toPlainText()
+    assert window.cache.missing_covers(window.site(), report=Mock()) == [
+        (row.number, row.cover) for row in rows[:-1]
+    ]
+    request = Mock(return_value=nullcontext(Mock(status=200, read=lambda: data)))
+    monkeypatch.setattr(images, "urlopen", request)
+    background.refresh()
+    qtbot.waitUntil(
+        lambda: not background.timer.isActive() and not window.activity.active
+    )
+    assert request.call_count == 4
+    assert not window.cache.missing_covers(window.site(), report=Mock())
+
+
+def test_partial_scan_and_preview_continue(window, qtbot, monkeypatch):
+    from empremote import gallery, images
+
+    dock = window.details
+    window.open_torrent(17)
+    qtbot.waitUntil(lambda: dock.data is not None and not window.activity.active)
+    links = [SITE + suffix for suffix in ("/broken", "/missing.jpg", "/image.jpg")]
+    dock.data.links = links
+    find = gallery.extractor.find
+
+    def extract(link):
+        if link == links[0]:
+            raise TimeoutError()
+        return find(link)
+
+    monkeypatch.setattr(gallery.extractor, "find", extract)
+    monkeypatch.setattr(images, "sleep", Mock())
+    monkeypatch.setattr(images, "urlopen", Mock(side_effect=TimeoutError()))
+    dock.scan_links()
+    qtbot.waitUntil(lambda: not window.activity.active)
+    assert window.cache.previews(links) is None
+    assert dock.properties.images.child(0).icon(1).isNull()
+    assert not dock.properties.images.child(1).icon(1).isNull()
+    assert "Failed" not in window.activity.log.toPlainText()
+
+
+def test_skip_torrents_and_save_only_successes(window, tmp_path, monkeypatch):
+    listing = grid_listing(window, range(40, 45))
+    listing.rows[0].download = None
+    client = Mock()
+    headers = {"content-disposition": "attachment"}
+    client.get.side_effect = [
+        TimeoutError(),
+        Mock(headers={}, status_code=302),
+        Mock(headers=headers, content=b"invalid"),
+        Mock(headers=headers, content=torrent_file(), status_code=200),
+    ]
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    saved = tracker.download_torrents(
+        listing, listing.rows, tmp_path, cache=window.cache, report=Mock()
+    )
+    assert saved == 1
+    assert list(tmp_path.glob("*.torrent")) == [tmp_path / "44.torrent"]
+    for row in listing.rows[1:-1]:
+        assert window.cache.torrent_by_key(key(window.site() + row.download)) is None
+
+
+def test_index_continues_and_revisits_missing_torrent(window, qtbot, monkeypatch):
+    page = app.Collage(window)
+    qtbot.addWidget(page)
+    listing = grid_listing(window, [40, 41])
+    for row in listing.rows:
+        row.cover = SITE + "/cover"
+    response = Mock(
+        headers={"content-disposition": "attachment"},
+        status_code=200,
+        content=torrent_file(),
+    )
+    client = Mock()
+    client.get.side_effect = [TimeoutError(), response, response]
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    page.render(listing)
+    page.index_button.click()
+    qtbot.waitUntil(
+        lambda: client.get.call_count == 2 and not page.index_job.isActive()
+    )
+    assert page.tags.indexed == {41}
+    assert page.index_button.isEnabled()
+    page.index_button.click()
+    qtbot.waitUntil(lambda: not page.index_job.isActive())
+    assert page.tags.indexed == {40, 41}
+    assert client.get.call_count == 3
+    assert "Failed" not in window.activity.log.toPlainText()
+
+
 def test_background_images_resolve_unknown_covers(window, qtbot, monkeypatch):
     from empremote import images
 
