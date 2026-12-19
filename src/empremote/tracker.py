@@ -260,7 +260,9 @@ def top10(content):
     for table in content.select("table.torrent_table"):
         heading = table.find_previous_sibling("div", class_="head")
         title = heading.contents[0].strip().split(maxsplit=2)[2]
-        for link in heading.select('a[href*="type=torrents"]'):
+        for link in heading.select(
+            'a[href*="type=torrents"][href*="limit="]:not([href*="page="])'
+        ):
             limit = int(parse_qs(urlsplit(link["href"]).query)["limit"][0])
             pages[title, limit] = link["href"]
         groups.append(
@@ -291,6 +293,11 @@ def read_page(client, url, kind, report):
     pages = links(page)
     if kind == "Top 10":
         rows, pages = top10(content)
+    elif kind == "Ranking":
+        rows = [
+            ranked_torrent(row)
+            for row in content.select("table.torrent_table tr.torrent")
+        ]
     elif kind == "Notifications":
         rows, clear_links = notifications(page)
     elif kind == "Bookmarks":
@@ -301,6 +308,21 @@ def read_page(client, url, kind, report):
         rows = search_results(content)
     account = page_account(page, response.url)
     return Listing(response.url, rows, pages, account, clear_links), number
+
+
+def fetch_ranking(url, capacity, *, report):
+    rows = []
+    with session() as client:
+        while not queue_cleared() and not stop_requested():
+            result = read_page(client, url, "Ranking", report)
+            if stop_requested():
+                return
+            listing, _ = result
+            rows.extend(listing.rows)
+            if len(rows) >= capacity or "Next >" not in listing.pages:
+                break
+            url = urljoin(listing.url, listing.pages["Next >"])
+    return rows
 
 
 def fetch(url, kind, *, report):

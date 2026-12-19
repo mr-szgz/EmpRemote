@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSpinBox,
     QStyle,
     QSystemTrayIcon,
     QTabBar,
@@ -180,85 +181,88 @@ class RankingGroup(Collage):
     index_title = "Index ranked torrent details"
 
 
-class Top10(Collages):
+class Top10(RankingGroup):
     kind = "Top 10"
-    paginated = False
-    all_groups = "All rankings"
-    group_tab = RankingGroup
-    index_title = RankingGroup.index_title
 
     def __init__(self, window):
-        self.limit = QComboBox()
-        self.limit.setAccessibleName("Ranking size")
-        self.limit.activated.connect(self.change_limit)
         super().__init__(window)
-        self.selector.insertWidget(1, self.limit)
+        self.collection = QComboBox()
+        self.collection.setAccessibleName("Ranking")
+        self.collection.currentIndexChanged.connect(self.select_collection)
+        self.limit = QSpinBox(minimum=1, maximum=500, value=100, keyboardTracking=False)
+        self.limit.setAccessibleName("Limit")
+        self.limit.valueChanged.connect(self.select_collection)
+        selector = QHBoxLayout()
+        selector.addWidget(self.collection, 1)
+        selector.addWidget(QLabel("Limit"))
+        selector.addWidget(self.limit)
+        self.open_button = button(selector, "Open in New Tab", self.open_collection)
+        self.body.insertLayout(1, selector)
+        self.refresh_button = QPushButton("Refresh")
+        self.footer.insertWidget(3, self.refresh_button)
+        self.refresh_button.clicked.connect(self.refresh)
+        self.reset()
 
     def reset(self):
         super().reset()
+        self.collection.clear()
+        self.collection.setEnabled(False)
+        self.open_button.setEnabled(False)
         self.rankings = {}
-        self.limit.clear()
-        self.limit.setEnabled(False)
+        self.catalog = None
 
     def refresh(self):
-        if self.limit.currentIndex() > 0:
-            self.fetch_ranking(self.collection.currentText(), self.limit.currentData())
-        else:
-            self.request(self.window.site() + tracker.TOP10)
+        self.request(self.window.site() + tracker.TOP10)
 
     def render(self, listing, *, cached_details=None):
         title = self.collection.currentText()
-        super().render(listing, cached_details=cached_details)
+        self.reset()
+        self.catalog = listing
+        self.rankings = {name: (10, rows) for name, rows in listing.rows}
+        self.collection.blockSignals(True)
+        self.collection.addItems(list(self.rankings))
         self.collection.setCurrentText(title)
+        self.collection.blockSignals(False)
+        self.collection.setEnabled(bool(self.rankings))
+        self.select_collection()
 
-    def show_rows(self, listing):
-        self.rankings = {title: (10, rows) for title, rows in listing.rows}
-        self.selected_sizes = dict.fromkeys(self.rankings, 10)
-        super().show_rows(listing)
-
-    def select_collection(self, index):
-        if self.listing is None:
+    def select_collection(self):
+        if self.collection.currentIndex() < 0:
             return
-        self.limit.clear()
-        self.limit.setEnabled(index > 0)
-        if index:
-            title = self.collection.currentText()
-            self.limit.addItem("Top 10", 10)
-            for name, size in self.listing.pages:
-                if name == title:
-                    self.limit.addItem(f"Top {size}", size)
-            self.limit.setCurrentIndex(self.limit.findData(self.selected_sizes[title]))
-        super().select_collection(index)
-
-    def change_limit(self):
         title = self.collection.currentText()
-        size = self.limit.currentData()
+        size = self.limit.value()
         loaded, rows = self.rankings[title]
-        if size > loaded:
-            self.limit.setCurrentIndex(self.limit.findData(self.selected_sizes[title]))
-            self.fetch_ranking(title, size)
-        else:
-            self.display_ranking(title, size, rows)
-
-    def fetch_ranking(self, title, size):
-        url = urljoin(self.listing.url, self.listing.pages[title, size])
+        self.clear_grid()
+        self.update_count()
+        self.open_button.setEnabled(False)
+        if size <= loaded:
+            self.display_ranking(rows)
+            return
+        capacity = min(
+            n for name, n in self.catalog.pages if name == title and n >= size
+        )
+        url = urljoin(self.catalog.url, self.catalog.pages[title, capacity])
         self.window.job.start(
             f"Top {size} {title}",
-            partial(tracker.fetch, url, self.kind),
-            partial(self.receive_ranking, size),
+            partial(tracker.fetch_ranking, url, capacity),
+            partial(self.receive_ranking, title, capacity),
         )
 
-    def receive_ranking(self, size, listing):
-        [(title, rows)] = listing.rows
-        self.rankings[title] = size, rows
-        self.limit.setCurrentIndex(self.limit.findData(size))
-        self.display_ranking(title, size, rows)
+    def receive_ranking(self, title, capacity, rows):
+        if not self.window.job.cleared:
+            self.rankings[title] = capacity, rows
+        self.display_ranking(rows)
 
-    def display_ranking(self, title, size, rows):
-        index = self.collection.currentIndex()
-        self.selected_sizes[title] = size
-        self.listing.rows[index - 1] = title, rows[:size]
-        super().select_collection(index)
+    def display_ranking(self, rows):
+        self.listing = replace(self.catalog, rows=rows[: self.limit.value()], pages={})
+        self.show_rows(self.listing)
+        self.open_button.setEnabled(bool(self.listing.rows))
+
+    def open_collection(self):
+        tab = RankingGroup(self.window)
+        tab.render(self.listing)
+        self.window.add_closable(tab, self.collection.currentText())
+        self.window.tabs.setCurrentWidget(tab)
 
 
 class NotificationActions:

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-19
+
+### Changed
+
+- Replaced the Top 10 size presets with a Limit field that accepts 1 to 500 torrents and defaults to 100.
+- Showed one ranking at a time in a continuous list, with additional pages loaded automatically in rank order.
+
 ## [0.22.0] - 2026-12-19
 
 ### Added

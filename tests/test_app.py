@@ -311,12 +311,27 @@ def test_top10(qtbot, monkeypatch, tmp_path):
         lambda *args: QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat),
     )
     client = Mock()
-    expanded = "/top10.php?type=torrents&limit=500&details=day"
+    overview = response(
+        tracker.TOP10, group("day", 10, range(1, 11)) + group("week", 10, [1, 11])
+    )
+
+    def ranking(name, size, numbers):
+        path = f"/top10.php?type=torrents&limit={size}&details={name}"
+        return response(path, group(name, size, numbers))
+
     client.get.side_effect = [
+        overview,
         response(
-            tracker.TOP10, group("day", 10, range(1, 11)) + group("week", 10, [1, 11])
+            "/top10.php?type=torrents&limit=100&details=day",
+            group("day", 100, range(105, 80, -1))
+            + '<a href="/top10.php?type=torrents&limit=100&details=day&page=2">Next &gt;</a>',
         ),
-        response(expanded, group("day", 500, range(105, 0, -1))),
+        ranking("day", 100, range(80, 5, -1)),
+        ranking("day", 250, range(105, 0, -1)),
+        ranking("day", 500, range(505, 5, -1)),
+        ranking("week", 500, [1, 11]),
+        overview,
+        ranking("week", 500, [11, 1]),
     ]
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     window = app.Window()
@@ -324,37 +339,58 @@ def test_top10(qtbot, monkeypatch, tmp_path):
     window.host.setCurrentText(SITE)
     page = window.by_kind("Top 10")
     window.tabs.setCurrentWidget(page)
+    assert (page.limit.minimum(), page.limit.maximum(), page.limit.value()) == (
+        1,
+        500,
+        100,
+    )
     page.refresh_button.click()
-    qtbot.waitUntil(lambda: page.view.count() == 11)
-    assert page.collection.count() == 3
-    assert not page.limit.isEnabled()
-    page.collection.setCurrentIndex(1)
-    assert page.view.count() == 10
+    qtbot.waitUntil(lambda: page.view.count() == 100)
+    assert page.collection.count() == 2
+    assert page.collection.currentText() == "day"
+    assert list(page.view.numbers) == list(range(105, 5, -1))
     row = page.view.item(0).data(Qt.UserRole)
     assert (row.title, row.size, row.seeds, row.peers) == (
-        "Torrent 1",
+        "Torrent 105",
         "2 GiB",
         "7",
         "3",
     )
+    page.limit.selectAll()
+    qtbot.keyClicks(page.limit, "37")
+    qtbot.keyClick(page.limit, Qt.Key_Return)
+    assert list(page.view.numbers) == list(range(105, 68, -1))
+    assert client.get.call_count == 3
+    client.get.assert_called_with(
+        SITE + "/top10.php?type=torrents&limit=100&details=day&page=2", timeout=30
+    )
+    page.open_button.click()
+    group_tab = window.tabs.currentWidget()
+    assert list(group_tab.view.numbers) == list(page.view.numbers)
+    window.tabs.setCurrentWidget(page)
+    page.limit.setValue(1)
+    assert list(page.view.numbers) == [105]
     window.cache.store_details(SITE, 10, {"properties": {"Tags": ["indexed"]}})
-    page.limit.setCurrentIndex(3)
-    page.limit.activated.emit(3)
-    qtbot.waitUntil(lambda: page.view.count() == 105)
-    client.get.assert_called_with(SITE + expanded, timeout=30)
+    page.limit.setValue(101)
+    qtbot.waitUntil(lambda: page.view.count() == 101)
+    client.get.assert_called_with(
+        SITE + "/top10.php?type=torrents&limit=250&details=day", timeout=30
+    )
     monkeypatch.setattr(page, "start_index", Mock())
     page.index_button.click()
-    assert page.index_numbers == [n for n in range(105, 0, -1) if n != 10]
-    page.limit.setCurrentIndex(1)
-    page.limit.activated.emit(1)
-    assert list(page.view.numbers) == list(range(105, 5, -1))
-    page.collection.setCurrentIndex(2)
+    assert page.index_numbers == [n for n in range(105, 4, -1) if n != 10]
+    page.limit.setValue(500)
+    qtbot.waitUntil(lambda: page.view.count() == 500)
+    assert list(page.view.numbers) == list(range(505, 5, -1))
+    page.collection.setCurrentText("week")
+    qtbot.waitUntil(lambda: page.view.count() == 2)
     assert list(page.view.numbers) == [1, 11]
-    page.collection.setCurrentIndex(1)
-    assert page.limit.currentText() == "Top 100"
-    page.open_button.click()
-    assert window.tabs.currentWidget().view.count() == 100
-    assert client.get.call_count == 2
+    page.refresh_button.click()
+    qtbot.waitUntil(lambda: list(page.view.numbers) == [11, 1])
+    assert page.collection.currentText() == "week"
+    assert page.limit.value() == 500
+    assert group_tab.view.count() == 37
+    assert client.get.call_count == 8
 
 
 def test_collages():
