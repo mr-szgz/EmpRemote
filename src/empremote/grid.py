@@ -12,9 +12,10 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
+    QUrl,
     Signal,
 )
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -491,14 +492,16 @@ class TorrentGrid(Browser):
         button(self.row, "Select All", self.view.selectAll)
         button(self.row, "Select None", self.view.clearSelection)
         button(self.row, "Invert Selection", self.view.invert_selection)
-        self.favourites = QMenu(self.view)
+        self.item_menu = QMenu(self.view)
+        self.item_menu.addAction("Open in Browser", self.open_in_browser)
+        self.item_menu.addSeparator()
         for label, action in (
             ("Add to Favourites", "add"),
             ("Remove from Favourites", "remove"),
         ):
-            self.favourites.addAction(label, partial(self.change_favourites, action))
+            self.item_menu.addAction(label, partial(self.change_favourites, action))
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.view.customContextMenuRequested.connect(self.show_favourites)
+        self.view.customContextMenuRequested.connect(self.show_item_menu)
         self.view.itemSelectionChanged.connect(self.selection)
         self.tags = Tags()
         self.tags.changed.connect(self.filter_rows)
@@ -539,8 +542,14 @@ class TorrentGrid(Browser):
         self.body.addWidget(splitter, 1)
         self.footer = QHBoxLayout()
         self.body.addLayout(self.footer)
-        self.download = button(self.footer, "Download…", self.save)
-        self.download.setEnabled(False)
+        self.open_torrent = button(
+            self.footer, "Open Torrent", lambda: self.save(open_after=True)
+        )
+        self.download = button(self.footer, "Download", self.save)
+        self.download_to_folder = button(
+            self.footer, "Download to Folder", lambda: self.save(choose_folder=True)
+        )
+        self.selection()
         self.fetch_button = button(self.footer, "Fetch Images", self.fetch_images)
         self.view.loader.finished.connect(self.update_fetch_button)
         self.update_fetch_button()
@@ -665,12 +674,15 @@ class TorrentGrid(Browser):
         return item.data(Qt.UserRole).number
 
     def selection(self):
-        self.download.setEnabled(bool(self.view.selectedItems()))
+        selected = bool(self.view.selectedItems())
+        self.open_torrent.setEnabled(selected)
+        self.download.setEnabled(selected)
+        self.download_to_folder.setEnabled(selected)
 
     def selected(self):
         return [item.data(Qt.UserRole) for item in self.view.selectedItems()]
 
-    def show_favourites(self, position):
+    def show_item_menu(self, position):
         item = self.view.itemAt(position)
         if item is None:
             return
@@ -678,7 +690,12 @@ class TorrentGrid(Browser):
             self.view.clearSelection()
             self.view.setCurrentItem(item)
             item.setSelected(True)
-        self.favourites.popup(self.view.viewport().mapToGlobal(position))
+        self.menu_number = self.item_id(item)
+        self.item_menu.popup(self.view.viewport().mapToGlobal(position))
+
+    def open_in_browser(self):
+        url = f"{self.window.site()}/torrents.php?id={self.menu_number}"
+        QDesktopServices.openUrl(QUrl(url))
 
     def change_favourites(self, action):
         self.window.job.start(
@@ -693,22 +710,26 @@ class TorrentGrid(Browser):
             self.window.pages[0].scanned,
         )
 
-    def save(self):
-        folder = QFileDialog.getExistingDirectory(self, "Download torrents")
-        if folder:
-            self.window.job.start(
-                "Download torrents",
-                partial(
-                    tracker.download_torrents,
-                    self.listing,
-                    self.selected(),
-                    Path(folder),
-                    cache=self.window.cache,
-                ),
-                lambda n: self.window.statusBar().showMessage(
-                    f"Saved {n} to {folder}", 5000
-                ),
-            )
+    def save(self, *, open_after=False, choose_folder=False):
+        folder = self.window.preferences.downloads_folder
+        if choose_folder:
+            folder = QFileDialog.getExistingDirectory(self, "Download torrents", folder)
+            if not folder:
+                return
+        self.window.job.start(
+            "Open torrents" if open_after else "Download torrents",
+            partial(
+                tracker.download_torrents,
+                self.listing,
+                self.selected(),
+                Path(folder),
+                cache=self.window.cache,
+                open_after=open_after,
+            ),
+            lambda n: self.window.statusBar().showMessage(
+                f"Saved {n} to {folder}", 5000
+            ),
+        )
 
     def start_index(self):
         if self.index_numbers and not self.index_job.isActive():

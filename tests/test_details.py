@@ -4,7 +4,8 @@ from unittest.mock import Mock
 
 import libtorrent as lt
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QPushButton, QTabBar
 
 from empremote import app, auth, browser, details, status, tracker
@@ -639,6 +640,46 @@ def test_grid_size_filter(window, qtbot):
     assert visible() == set(range(1, len(sizes) + 1))
 
 
+def test_torrent_download_buttons(window, qtbot, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+
+    page = window.pages[0]
+    listing = grid_listing(window, [17])
+    source = key(window.site() + listing.rows[0].download)
+    blob = torrent_file()
+    window.cache.store_torrent_by_key(source, blob)
+    page.render(listing)
+    assert not page.open_torrent.isEnabled()
+    assert not page.download_to_folder.isEnabled()
+    page.view.selectAll()
+    window.preferences.downloads.setText(str(tmp_path))
+    window.preferences.save()
+    other = tmp_path / "other"
+    other.mkdir()
+    picker = Mock(return_value=str(other))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", picker)
+    launch = Mock()
+    monkeypatch.setattr(tracker.os, "startfile", launch)
+    page.download.click()
+    qtbot.waitUntil(lambda: not window.job.isActive())
+    assert (tmp_path / "17.torrent").read_bytes() == blob
+    launch.assert_not_called()
+    page.open_torrent.click()
+    qtbot.waitUntil(lambda: not window.job.isActive())
+    picker.assert_not_called()
+    copy = tmp_path / "17 (1).torrent"
+    launch.assert_called_once_with(copy)
+    assert copy.read_bytes() == blob
+    copy.unlink()
+    assert window.cache.torrent_by_key(source) == blob
+    page.download_to_folder.click()
+    qtbot.waitUntil(lambda: not window.job.isActive())
+    picker.assert_called_once_with(page, "Download torrents", str(tmp_path))
+    assert (other / "17.torrent").read_bytes() == blob
+    assert window.preferences.downloads_folder == str(tmp_path)
+    launch.assert_called_once()
+
+
 def test_grid_title_filter(window):
     page = window.pages[0]
     cache_tags(window, 18, ["blue"])
@@ -828,7 +869,7 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])
-def test_favourites_menu(window, qtbot, monkeypatch, mode):
+def test_torrent_menu(window, qtbot, monkeypatch, mode):
     # Right-clicking a row also starts the detail dock's delayed lookup.
     store_fixture(window, 18, SITE + "/cover")
     store_fixture(window, 19, SITE + "/cover")
@@ -836,26 +877,33 @@ def test_favourites_menu(window, qtbot, monkeypatch, mode):
     window.tabs.setCurrentWidget(page)
     page.layout_mode.setCurrentText(mode)
     page.view.populate(grid_listing(window, [17, 18, 19]).rows)
+    open_url = Mock()
+    monkeypatch.setattr(QDesktopServices, "openUrl", open_url)
     start = Mock()
     monkeypatch.setattr(window.job, "start", start)
     view = page.view
     view.item(0).setSelected(True)
     view.item(1).setSelected(True)
-    for index, label, numbers in [
-        (0, "Add to Favourites", [17, 18]),
-        (2, "Remove from Favourites", [19]),
+    for index, number, label, action, numbers in [
+        (1, 18, "Add to Favourites", "add", [17, 18]),
+        (2, 19, "Remove from Favourites", "remove", [19]),
     ]:
         pos = view.visualItemRect(view.item(index)).center()
         qtbot.mouseClick(view.viewport(), Qt.RightButton, pos=pos)
         view.customContextMenuRequested.emit(pos)
-        assert page.favourites.isVisible()
-        action = next(a for a in page.favourites.actions() if a.text() == label)
-        action.trigger()
-        page.favourites.hide()
+        assert page.item_menu.isVisible()
+        actions = {a.text(): a for a in page.item_menu.actions()}
+        actions["Open in Browser"].trigger()
+        open_url.assert_called_once_with(
+            QUrl(f"{window.site()}/torrents.php?id={number}")
+        )
+        open_url.reset_mock()
+        actions[label].trigger()
+        page.item_menu.hide()
         _, operation, receive = start.call_args.args
         assert operation.func is tracker.change_favourites
         assert [row.number for row in operation.args[1]] == numbers
-        assert operation.args[2] == ("add" if index == 0 else "remove")
+        assert operation.args[2] == action
         assert receive == window.pages[0].scanned
 
 
@@ -961,7 +1009,7 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
     assert not page.fetch_button.isEnabled()
     next_page.set()
     qtbot.waitUntil(lambda: page.fetch_button.isEnabled())
-    assert page.footer.itemAt(2).widget() is page.fetch_button
+    assert page.footer.itemAt(4).widget() is page.fetch_button
     assert [page.item_id(page.view.item(i)) for i in range(4)] == [18, 19, 20, 17]
     assert not page.index_numbers
     qtbot.waitUntil(lambda: not page.view.numbers[17].icon().isNull())

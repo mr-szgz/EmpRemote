@@ -81,8 +81,12 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     assert page.tags.findChildren(QLabel) == [page.tags.summary]
     assert page.count_label.text() == "2 bookmarks"
     assert not hasattr(page, "remove")
-    assert page.footer.itemAt(0).widget() is page.download
-    assert page.footer.itemAt(1).widget() is page.refresh_button
+    assert [page.footer.itemAt(i).widget().text() for i in range(4)] == [
+        "Open Torrent",
+        "Download",
+        "Download to Folder",
+        "Refresh",
+    ]
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
     assert page.download.isEnabled()

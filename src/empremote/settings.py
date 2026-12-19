@@ -1,12 +1,15 @@
 from functools import partial
 
+from platformdirs import user_downloads_path
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -28,6 +31,22 @@ class Settings(QWidget):
         self.cache = window.cache
         layout = QVBoxLayout(self)
         workers = QFormLayout()
+        self.default_downloads = str(user_downloads_path())
+        self.downloads_folder = window.settings.value(
+            "downloadsFolder", self.default_downloads
+        )
+        folder = QHBoxLayout()
+        self.downloads = QLineEdit(readOnly=True)
+        folder.addWidget(self.downloads)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self.choose_folder)
+        folder.addWidget(browse)
+        restore = QPushButton("Use Default")
+        restore.clicked.connect(lambda: self.downloads.setText(self.default_downloads))
+        folder.addWidget(restore)
+        workers.addRow("Downloads folder", folder)
+        workers.addRow("Default folder", QLabel(self.default_downloads))
+        self.downloads.textChanged.connect(self.changed)
         self.threads = QSpinBox(minimum=1, maximum=32)
         self.threads.setMaximumWidth(145)
         workers.addRow("General worker threads", self.threads)
@@ -116,9 +135,17 @@ class Settings(QWidget):
         ):
             self.job.start("Clear cache", partial(self.cache.clear, table), self.render)
 
+    def choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(
+            self, "Downloads folder", self.downloads.text()
+        )
+        if folder:
+            self.downloads.setText(folder)
+
     def dirty(self):
         return (
-            self.age.value() != self.cache.minutes
+            self.downloads.text() != self.downloads_folder
+            or self.age.value() != self.cache.minutes
             or self.threads.value() != self.host.activity.threads
             or self.image_threads.value() != self.host.activity.image_threads
             or self.index_threads.value() != self.host.activity.index_threads
@@ -130,6 +157,7 @@ class Settings(QWidget):
         self.reset_button.setEnabled(dirty)
 
     def reset(self):
+        self.downloads.setText(self.downloads_folder)
         self.threads.setValue(self.host.activity.threads)
         self.image_threads.setValue(self.host.activity.image_threads)
         self.index_threads.setValue(self.host.activity.index_threads)
@@ -137,6 +165,9 @@ class Settings(QWidget):
         self.changed()
 
     def save(self):
+        if self.downloads.text() != self.downloads_folder:
+            self.downloads_folder = self.downloads.text()
+            self.host.settings.setValue("downloadsFolder", self.downloads_folder)
         self.cache.minutes = self.age.value()
         self.host.settings.setValue("cacheMinutes", self.cache.minutes)
         if self.threads.value() != self.host.activity.threads:

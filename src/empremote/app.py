@@ -48,7 +48,7 @@ class Collage(TorrentGrid):
         self.count_label = QLabel()
         self.row.addWidget(self.count_label)
         self.index_button = QPushButton("Index Details")
-        self.footer.insertWidget(2, self.index_button)
+        self.footer.insertWidget(4, self.index_button)
         self.index_button.clicked.connect(self.index_missing)
         self.index_job.finished.connect(self.update_index_button)
         self.update_count()
@@ -98,7 +98,7 @@ class Collages(Collage):
         self.body.insertLayout(1, selector)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
-        self.footer.insertWidget(1, self.refresh_button)
+        self.footer.insertWidget(3, self.refresh_button)
         self.add_navigation(selector)
         self.reset()
 
@@ -183,7 +183,7 @@ class Bookmarks(TorrentGrid):
         row = self.row
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(lambda: self.refresh(index_missing=False))
-        self.footer.insertWidget(1, self.refresh_button)
+        self.footer.insertWidget(3, self.refresh_button)
         row.addStretch()
         self.count_label = QLabel()
         row.addWidget(self.count_label)

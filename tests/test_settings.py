@@ -1,7 +1,8 @@
 from unittest.mock import Mock
 
+from platformdirs import user_downloads_path
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
 
 from empremote import app, status
 from empremote.cache import Cache
@@ -29,6 +30,19 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     assert w.tabs.currentWidget() is tab
     qtbot.waitUntil(lambda: not tab.job.isActive())
     assert tab.rows["thumbnails"][0].text() == "1"
+    assert tab.downloads.text() == str(user_downloads_path())
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", Mock(return_value=str(tmp_path))
+    )
+    buttons = {b.text(): b for b in tab.findChildren(QPushButton)}
+    buttons["Browse…"].click()
+    assert tab.save_button.isEnabled()
+    tab.save_button.click()
+    assert w.settings.value("downloadsFolder") == str(tmp_path)
+    buttons["Use Default"].click()
+    assert tab.downloads.text() == str(user_downloads_path())
+    tab.reset_button.click()
+    assert tab.downloads.text() == str(tmp_path)
     assert tab.threads.value() == w.activity.pool_size == 1
     tab.threads.setValue(3)
     assert tab.save_button.isEnabled()

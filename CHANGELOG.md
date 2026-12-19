@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-18
+
+### Added
+
+- Added Open Torrent to save a separate `.torrent` file and open it in the default client. The cached copy stays available even if the client deletes the file.
+- Added a Downloads folder setting with an option to restore the system default.
+- Added Open in Browser to the torrent context menu to open the listing on EMP.
+
+### Changed
+
+- Made Download save selected torrents directly to the configured folder. Renamed the folder picker action to Download to Folder.
+- Numbered duplicate downloads to preserve existing files.
+
 ## [0.10.0] - 2026-12-18
 
 ### Changed

@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from threading import Lock
 from time import sleep
@@ -249,7 +250,7 @@ def torrent_bytes(cache, site, number, source, item, report):
         return data, False
 
 
-def download_torrents(listing, items, folder, *, report, cache):
+def download_torrents(listing, items, folder, *, report, cache, open_after=False):
     site = urljoin(listing.url, "/").rstrip("/")
     cache.store_sources(site, items)
     for index, item in enumerate(items):
@@ -262,8 +263,15 @@ def download_torrents(listing, items, folder, *, report, cache):
             row,
             lambda message, done=index: report(message, done, len(items)),
         )
-        with (folder / f"{item.number}.torrent").open("xb") as file:
+        path = folder / f"{item.number}.torrent"
+        copy = 1
+        while path.exists():
+            path = folder / f"{item.number} ({copy}).torrent"
+            copy += 1
+        with path.open("xb") as file:
             file.write(data)
+        if open_after:
+            os.startfile(path)
         report(f"Saved torrent {item.number}", index + 1, len(items))
     return len(items)
 
