@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `--no-profile` to launch EmpRemote without reading or writing user data. Settings, cookies, and cached items stay in memory for the session.
+
 ## [0.12.0] - 2026-12-18
 
 ### Added

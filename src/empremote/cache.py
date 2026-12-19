@@ -44,6 +44,8 @@ class Cache:
         self.write_lock = Lock()
         self.minutes = minutes
         self.db = duckdb.connect(str(path))
+        if path == ":memory:":
+            self.db.execute("SET temp_directory = ''")
         self.db.execute("""
             CREATE TABLE IF NOT EXISTS previews (source VARCHAR PRIMARY KEY,urls VARCHAR[],fetched TIMESTAMP);
             CREATE TABLE IF NOT EXISTS details (

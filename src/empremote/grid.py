@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from . import tracker
+from . import NO_PROFILE, tracker
 from .details import index_detail, lookup
 from .images import image
 from .jobs import Job, stop_requested
@@ -498,7 +498,7 @@ class TorrentGrid(Browser):
         button(self.row, "Select None", self.view.clearSelection)
         button(self.row, "Invert Selection", self.view.invert_selection)
         self.item_menu = QMenu(self.view)
-        self.item_menu.addAction("Open in Browser", self.open_in_browser)
+        self.item_menu.addAction("Open in Browser", self.open_in_browser).setEnabled(not NO_PROFILE)
         self.item_menu.addSeparator()
         for label, action in (
             ("Add to Favourites", "add"),
@@ -711,7 +711,7 @@ class TorrentGrid(Browser):
         return item.data(Qt.UserRole).number
 
     def selection(self):
-        selected = bool(self.view.selectedItems())
+        selected = not NO_PROFILE and bool(self.view.selectedItems())
         self.open_torrent.setEnabled(selected)
         self.download.setEnabled(selected)
         self.download_to_folder.setEnabled(selected)

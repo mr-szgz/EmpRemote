@@ -17,8 +17,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import NO_PROFILE
 from .cache import CACHES
 from .jobs import Job
+
+
+class SessionSettings(dict):
+    def value(self, key, default=None, *, type=None):
+        return self.get(key, default)
+
+    contains = dict.__contains__
+    setValue = dict.__setitem__
 
 
 class Settings(QWidget):
@@ -31,7 +40,7 @@ class Settings(QWidget):
         self.cache = window.cache
         layout = QVBoxLayout(self)
         workers = QFormLayout()
-        self.default_downloads = str(user_downloads_path())
+        self.default_downloads = "" if NO_PROFILE else str(user_downloads_path())
         self.downloads_folder = window.settings.value(
             "downloadsFolder", self.default_downloads
         )
@@ -39,9 +48,11 @@ class Settings(QWidget):
         self.downloads = QLineEdit(readOnly=True)
         folder.addWidget(self.downloads)
         browse = QPushButton("Browse…")
+        browse.setEnabled(not NO_PROFILE)
         browse.clicked.connect(self.choose_folder)
         folder.addWidget(browse)
         restore = QPushButton("Use Default")
+        restore.setEnabled(not NO_PROFILE)
         restore.clicked.connect(lambda: self.downloads.setText(self.default_downloads))
         folder.addWidget(restore)
         workers.addRow("Downloads folder", folder)
@@ -179,9 +190,12 @@ class Settings(QWidget):
         if self.index_threads.value() != self.host.activity.index_threads:
             self.host.activity.configure_index_threads(self.index_threads.value())
             self.host.settings.setValue("indexThreads", self.index_threads.value())
-        self.host.settings.sync()
+        if not NO_PROFILE:
+            self.host.settings.sync()
         self.changed()
-        self.host.activity.write("Saved application settings")
+        self.host.activity.write(
+            "Applied settings for this session" if NO_PROFILE else "Saved application settings"
+        )
 
     def can_close(self):
         if not self.dirty():

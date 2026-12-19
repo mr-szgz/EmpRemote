@@ -25,13 +25,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP, tracker
+from . import APP, NO_PROFILE, tracker
 from .activity import Activity
 from .browser import SITE, login
 from .cache import Cache, cache_path
 from .grid import Browser, TorrentGrid, button
 from .jobs import Job
-from .settings import Settings
+from .settings import SessionSettings, Settings
 from .status import Status
 from .torrents import DetailDock, Torrents, TorrentTab
 from .updates import UpdateDialog
@@ -284,7 +284,7 @@ class Bookmarks(TorrentGrid):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.settings = QSettings(APP, APP)
+        self.settings = SessionSettings() if NO_PROFILE else QSettings(APP, APP)
         self.setWindowTitle(APP)
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray.setToolTip(APP)
@@ -309,7 +309,8 @@ class Window(QMainWindow):
         view_menu.addAction(self.activity.toggleViewAction())
         self.activity.write(f"EmpRemote {version('empremote')} started")
         self.cache = Cache(
-            cache_path(), self.settings.value("cacheMinutes", 60, type=int)
+            ":memory:" if NO_PROFILE else cache_path(),
+            self.settings.value("cacheMinutes", 60, type=int),
         )
         self.activity.write("Opened DuckDB cache")
         themes = self.menuBar().addMenu("Theme")
@@ -324,7 +325,7 @@ class Window(QMainWindow):
                 qt_themes.set_theme(theme)
         self.menuBar().addMenu("Help").addAction(
             "Check for updates…", lambda: UpdateDialog(self).exec()
-        )
+        ).setEnabled(not NO_PROFILE)
         panel = QWidget()
         self.setCentralWidget(panel)
         layout = QVBoxLayout(panel)
@@ -338,7 +339,7 @@ class Window(QMainWindow):
         self.host.addItems([SITE, "https://www.emparadise.rs"])
         self.host.setCurrentText(self.settings.value("site", SITE))
         row.addWidget(self.host, 1)
-        button(row, "Sign in…", self.sign_in)
+        button(row, "Sign in…", self.sign_in).setEnabled(not NO_PROFILE)
         self.tabs = QTabWidget()
         self.tabs.setMovable(True)
         layout.addWidget(self.tabs)
@@ -430,6 +431,9 @@ class Window(QMainWindow):
             event.ignore()
             return
         self.tray.hide()
+        if NO_PROFILE:
+            super().closeEvent(event)
+            return
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("layout", self.saveState())
         self.settings.setValue("searchMode", self.pages[2].field.currentIndex())
@@ -587,7 +591,8 @@ def main():
 
         windll.shell32.SetCurrentProcessExplicitAppUserModelID("EmpRemote.Desktop")
     app = QApplication(sys.argv)
-    lock, server = start_instance()
+    if not NO_PROFILE:
+        lock, server = start_instance()
     icon = distribution("empremote").locate_file("empremote/EmpRemote.ico")
     app.setWindowIcon(QIcon(str(icon)))
     window = Window()
@@ -596,9 +601,11 @@ def main():
         server.nextPendingConnection().deleteLater()
         window.restore_from_tray()
 
-    server.newConnection.connect(restore)
+    if not NO_PROFILE:
+        server.newConnection.connect(restore)
     window.show()
     result = app.exec()
-    server.close()
-    lock.unlock()
+    if not NO_PROFILE:
+        server.close()
+        lock.unlock()
     sys.exit(result)

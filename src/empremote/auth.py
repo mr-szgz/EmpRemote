@@ -7,7 +7,7 @@ from time import monotonic, sleep
 
 from requests import Session
 
-from . import browser
+from . import NO_PROFILE, browser
 from .jobs import stop_requested
 
 _request_lock = Lock()
@@ -50,5 +50,7 @@ def session():
         if _worker.client is not None:
             _worker.client.close()
         _worker.client = TrackerSession()
+        if NO_PROFILE:
+            _worker.client.trust_env = False
         _worker.client.cookies = cookies
     yield _worker.client

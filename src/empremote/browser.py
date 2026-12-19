@@ -6,14 +6,15 @@ import win32crypt
 from platformdirs import user_data_path
 from requests.cookies import RequestsCookieJar, create_cookie
 
-from . import APP
+from . import APP, NO_PROFILE
 from .jobs import stop_requested
 
-PROFILE = user_data_path(APP, appauthor=False) / "Chrome"
-COOKIES = PROFILE.parent / "session.bin"
+if not NO_PROFILE:
+    PROFILE = user_data_path(APP, appauthor=False) / "Chrome"
+    COOKIES = PROFILE.parent / "session.bin"
 SITE = "https://www.empornium.sx"
 _cookie_lock = Lock()
-_jar = None
+_jar = RequestsCookieJar() if NO_PROFILE else None
 
 
 class TrackerCookies(RequestsCookieJar):

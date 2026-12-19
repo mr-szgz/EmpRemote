@@ -3,3 +3,5 @@
 # EmpRemote
 
 A desktop client for browsing Empornium, managing bookmarks, and downloading torrents.
+
+<a href="assets/screenshots/main-window.png"><img src="assets/screenshots/main-window.png" alt="EmpRemote bookmarks and torrent details with demo data" width="600" style="max-width: 600px"></a>
