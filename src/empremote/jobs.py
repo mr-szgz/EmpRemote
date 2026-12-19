@@ -4,6 +4,7 @@ from PySide6.QtCore import QTimer, Signal
 
 
 class Job(QTimer):
+    log_only = False
     progress = Signal(int, int)
     finished = Signal()
 
@@ -22,7 +23,9 @@ class Job(QTimer):
     def start(self, name, operation, receive, *, advance=None):
         if not self.background:
             self.controls.setEnabled(False)
-        self.activity.begin(self, name, self.background, pool=self.pool)
+        self.activity.begin(
+            self, name, self.background, pool=self.pool, log_only=self.log_only
+        )
         self.receive = receive
         self.advance = advance
         self.cancelled = False

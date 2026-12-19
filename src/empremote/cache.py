@@ -1,8 +1,11 @@
 import json
+from dataclasses import asdict
 from hashlib import sha256
 from threading import Lock
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import duckdb
+import libtorrent as lt
 from platformdirs import user_cache_path
 
 from . import APP
@@ -22,6 +25,7 @@ def key(url):
 # Payload sizes exclude DuckDB indexes and unused storage blocks.
 CACHES = {
     "thumbnails": ("Images", "octet_length(data)"),
+    "torrent_sources": ("Torrent listings", "octet_length(encode(payload))"),
     "torrent_files": ("Torrent files", "octet_length(data)"),
     "torrents": ("Torrent records", "octet_length(encode(to_json(torrents)))"),
     "bookmarks": ("Bookmarks", "octet_length(encode(to_json(bookmarks)))"),
@@ -66,15 +70,68 @@ class Cache:
             );
         """)
 
-        # Convert the original comma-separated properties to JSON arrays in place.
-        for field in ("Files", "Tags", "Collages"):
-            self.db.execute(f"""
-                UPDATE details SET payload = json_merge_patch(payload,
-                    json_object('properties', json_object('{field}',
-                        list_filter(string_split(json_extract_string(payload,
-                            '$.properties.{field}'), ', '), lambda s: s != ''))))
-                WHERE json_type(payload, '$.properties.{field}') = 'VARCHAR'
-            """)
+        if not self.db.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE table_name='torrent_sources'"
+        ).fetchone()[0]:
+            self.index_torrent_sources()
+
+        # Older bookmark indexes stored tags as a comma-separated string.
+        self.db.execute("""
+            UPDATE details SET payload = json_merge_patch(payload,
+                json_object('properties', json_object('Tags',
+                    list_filter(string_split(json_extract_string(payload,
+                        '$.properties.Tags'), ', '), lambda s: s != ''))))
+            WHERE json_type(payload, '$.properties.Tags') = 'VARCHAR'
+        """)
+
+    def index_torrent_sources(self):
+        # Existing file keys are irreversible URL hashes. EMP embeds the group URL in comment.
+        self.db.begin()
+        self.db.execute("""
+            CREATE TABLE torrent_sources (
+                site VARCHAR, id BIGINT, source VARCHAR, payload VARCHAR, PRIMARY KEY(site,id)
+            )
+        """)
+        with self.db.cursor() as reader:
+            reader.execute("SELECT source,data FROM torrent_files")
+            while batch := reader.fetchmany(64):
+                entries = []
+                for source, data in batch:
+                    url = urlsplit(lt.bdecode(data)[b"comment"].decode())
+                    number = int(parse_qs(url.query)["id"][0])
+                    entries.append((f"{url.scheme}://{url.netloc}", number, source))
+                self.db.executemany(
+                    "INSERT OR IGNORE INTO torrent_sources(site,id,source) VALUES (?,?,?)",
+                    entries,
+                )
+        self.db.commit()
+
+    def store_sources(self, site, rows):
+        sources = {row.number: row for row in rows if row.download}
+        if not sources:
+            return
+        with self.write_lock, self.db.cursor() as db:
+            db.execute(
+                """
+                INSERT INTO torrent_sources
+                SELECT ?, unnest(?), unnest(?), unnest(?)
+                ON CONFLICT (site, id) DO UPDATE SET payload = excluded.payload
+            """,
+                [
+                    site,
+                    list(sources),
+                    [key(urljoin(site, row.download)) for row in sources.values()],
+                    [json.dumps(asdict(row)) for row in sources.values()],
+                ],
+            )
+
+    def torrent_source(self, site, number):
+        with self.db.cursor() as db:
+            source, payload = db.execute(
+                "SELECT source,payload FROM torrent_sources WHERE site=? AND id=?",
+                [site, number],
+            ).fetchone()
+        return source, Torrent(**json.loads(payload)) if payload is not None else None
 
     def thumbnail(self, url):
         with self.db.cursor() as db:
@@ -101,18 +158,18 @@ class Cache:
                 "INSERT OR REPLACE INTO thumbnails VALUES (?,?)", [key(url), data]
             )
 
-    def torrent(self, url):
+    def torrent_by_key(self, source):
         with self.db.cursor() as db:
             row = db.execute(
-                "SELECT data FROM torrent_files WHERE source=?", [key(url)]
+                "SELECT data FROM torrent_files WHERE source=?", [source]
             ).fetchone()
             if row:
                 return row[0]
 
-    def store_torrent(self, url, data):
+    def store_torrent_by_key(self, source, data):
         with self.write_lock, self.db.cursor() as db:
             db.execute(
-                "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [key(url), data]
+                "INSERT OR REPLACE INTO torrent_files VALUES (?,?)", [source, data]
             )
 
     def bookmark_rows(self, host):
@@ -158,7 +215,7 @@ class Cache:
                 [account, [item.number for item in items]],
             )
 
-    def store_bookmarks(self, account, rows, *, rebuild=False):
+    def store_bookmarks(self, account, rows):
         with self.write_lock, self.db.cursor() as db:
             db.begin()
             if rows:
@@ -181,16 +238,12 @@ class Cache:
                 "INSERT OR REPLACE INTO bookmark_accounts VALUES (?,?)",
                 [account.split("/")[0], account],
             )
-            if rebuild:
-                page = 1
-                db.execute("DELETE FROM bookmarks WHERE account=?", [account])
-            elif rows:
+            if rows:
                 # Page is an ordering key. Prepending never rewrites the saved tail.
                 page = db.execute(
                     "SELECT coalesce(min(page),2)-1 FROM bookmarks WHERE account=?",
                     [account],
                 ).fetchone()[0]
-            if rows:
                 db.execute(
                     """
                     INSERT OR REPLACE INTO bookmarks
@@ -206,15 +259,6 @@ class Cache:
                     ],
                 )
             db.commit()
-
-    def details(self, site, number):
-        with self.db.cursor() as db:
-            row = db.execute(
-                "SELECT payload FROM details WHERE site=? AND id=? AND fetched>now()-? * INTERVAL '1 minute'",
-                [site, number, self.minutes],
-            ).fetchone()
-            if row:
-                return json.loads(row[0])
 
     def store_details(self, site, number, data):
         with self.write_lock, self.db.cursor() as db:

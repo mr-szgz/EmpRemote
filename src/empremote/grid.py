@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import tracker
-from .details import IndexSession, index_detail, lookup
+from .details import index_detail, lookup
 from .images import image
 from .jobs import Job
 from .tags import Tags
@@ -232,7 +232,7 @@ def fetch_cover(cache, site, number, url, done, total, *, report):
         def progress(message, current=0, steps=0):
             report(f"Torrent {number} - {message}", done, total)
 
-        url = lookup(cache, site, number, False, report=progress).cover
+        url = lookup(cache, site, number, report=progress).cover
         if not url:
             report(f"No cover for torrent {number}", done + 1, total)
             return number, None
@@ -287,6 +287,8 @@ class TorrentBatch(QObject):
 
 
 class TorrentWorker(Job):
+    log_only = True
+
     def __init__(self, batch, pool, items, operation, receive):
         super().__init__(batch, batch.activity, background=True, pool=pool)
         self.batch = batch
@@ -562,6 +564,7 @@ class TorrentGrid(Browser):
         self.update_fetch_button()
         if not added:
             return
+        self.window.cache.store_sources(self.window.site(), rows)
         cached = self.window.cache.grid_details(self.window.site(), added)
         self.apply_details(cached)
         if index_missing:
@@ -679,7 +682,7 @@ class TorrentGrid(Browser):
             self.window.job.start(
                 "Download torrents",
                 partial(
-                    tracker.act,
+                    tracker.download_torrents,
                     self.listing,
                     self.selected(),
                     Path(folder),
@@ -699,12 +702,7 @@ class TorrentGrid(Browser):
                 activity.index_pool,
                 activity.index_pool_size,
                 [(n,) for n in numbers],
-                partial(
-                    index_detail,
-                    self.window.cache,
-                    self.window.site(),
-                    IndexSession().open,
-                ),
+                partial(index_detail, self.window.cache, self.window.site()),
                 self.advance_index,
             )
 

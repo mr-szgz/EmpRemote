@@ -2,60 +2,80 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from unittest.mock import Mock
 
+import libtorrent as lt
 import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QPushButton, QTabBar
 
-from empremote import app, details, status, tracker
+from empremote import app, auth, browser, details, status, tracker
+from empremote.cache import key
 
 SITE = "https://test.invalid"
-PAGE = b"""
-<div class="details"><h2>Demo</h2></div>
-<input name="auth" value="private">
-<div id="coverimage"><img src="/cover.jpg"></div>
-<table class="boxstat"><tr><td>Example <span class="time">Today</span></td></tr></table>
-<table><tr class="group_torrent" id="torrent42">
-<td><div class="cats_icon">Movie</div></td><td>Demo</td><td>1 GiB</td><td>20</td><td>12</td><td>3</td></tr></table>
-<table><tr><td class="filetypes"><span title="Video"></span><span title="Text"></span></td></tr></table>
-<table id="collages"><tr><td><a>One, Two</a><a>Three</a></td></tr></table>
-<div id="files_42"><table><tr><td>Sample</td><td>1 GiB</td></tr></table></div>
-<div id="descbox"><div class="body"><strong>Description</strong><img class="scale_image" src="/first.jpg">
-<blockquote><a href="https://img.invalid/test.png"><img class="scale_image" data-src="/second.jpg"></a></blockquote></div></div>"""
 
 
-@pytest.mark.parametrize("has_cover", [True, False])
-def test_lookup(monkeypatch, tmp_path, has_cover):
-    cache = app.Cache(tmp_path / "details.duckdb")
-    client = Mock()
-    page = (
-        PAGE
-        if has_cover
-        else PAGE.replace(b'<div id="coverimage"><img src="/cover.jpg"></div>', b"")
-    )
-    client.get.return_value = Mock(
-        url=SITE + "/torrents.php?id=17", status=200, body=lambda: page
-    )
-    client.post.return_value = Mock(status=200, json=lambda: [{"name": "demo"}])
-    monkeypatch.setattr(details, "session", lambda: nullcontext(client))
-    monkeypatch.setattr(details, "sleep", Mock())
+def test_lookup(monkeypatch, tmp_path):
+    cache = app.Cache(tmp_path / "details.duckdb", minutes=0)
     number = details.torrent_id(SITE + "/torrents.php?id=17#torrent42")
     assert number == details.torrent_id("17") == 17
-    data = details.lookup(cache, SITE, number, False, report=Mock())
-    assert data.cover == (SITE + "/cover.jpg" if has_cover else None)
-    assert client.post.call_args.kwargs["form"] == {"groupid": "17", "auth": "private"}
-    assert data.properties["Tags"] == ["demo"]
-    assert data.properties["Files"] == ["Video", "Text"]
-    assert data.properties["Collages"] == ["One, Two", "Three"]
-    assert data.links == ["https://img.invalid/test.png"]
+    item = tracker.Torrent(
+        "Demo", "1 KiB", "12", "3", "/torrents.php?action=download&id=42", "", number
+    )
+    cache.store_sources(SITE, [item])
+    client = Mock()
+    client.get.return_value = Mock(
+        headers={"content-disposition": "attachment"},
+        status_code=200,
+        content=torrent_file(),
+    )
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    data = details.lookup(cache, SITE, number, report=Mock())
+    assert data.title == "Demo Unicode ✓"
     assert data.properties["Seeders"] == "12"
-    assert data.files == [["Sample", "1 GiB"]]
-    assert data.description == "**Description**"
-    assert "private" not in str(asdict(data))
-    assert details.lookup(cache, SITE, 17, False, report=Mock()) == data
-    client.get.assert_called_once()
-    assert cache.history(SITE) == [(17, "Demo")]
-    details.lookup(cache, SITE, 17, True, report=Mock())
-    assert client.get.call_count == 2
+    cache.clear("details", report=Mock())
+    assert details.lookup(cache, SITE, number, report=Mock()) == data
+    client.get.assert_called_once_with(
+        SITE + item.download, timeout=30, allow_redirects=False
+    )
+    client.post.assert_not_called()
+    assert cache.history(SITE) == [(17, data.title)]
+
+
+def test_existing_file_without_listing(tmp_path, monkeypatch):
+    import duckdb
+
+    path = tmp_path / "cache.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TABLE torrent_files(source VARCHAR PRIMARY KEY,data BLOB)")
+        db.execute(
+            "INSERT INTO torrent_files VALUES (?,?)",
+            [key(SITE + "/download"), torrent_file()],
+        )
+    cache = app.Cache(path)
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
+    data = details.lookup(cache, SITE, 17, report=Mock())
+    assert data.title == "Demo Unicode ✓"
+    assert "Seeders" not in data.properties
+    # A new listing URL must not orphan a file cached with the old URL.
+    cache.store_sources(
+        SITE, [tracker.Torrent("Demo", "1 KiB", "3", "1", "/updated", "", 17)]
+    )
+    assert details.lookup(cache, SITE, 17, report=Mock()).properties["Seeders"] == "3"
+    session.assert_not_called()
+
+
+def store_fixture(window, number, cover):
+    row = tracker.Torrent("Demo", "1 KiB", "5", "2", f"/get/{number}", cover, number)
+    window.cache.store_sources(window.site(), [row])
+    d = lt.bdecode(torrent_file())
+    d[b"metadata"] = {
+        b"title": b"Demo",
+        b"description": b"[b]Hello[/b][img]https://test.invalid/image.jpg[/img]",
+        b"taglist": [b"demo"],
+    }
+    if cover:
+        d[b"metadata"][b"cover url"] = cover.encode()
+    window.cache.store_torrent_by_key(key(window.site() + row.download), lt.bencode(d))
 
 
 @pytest.fixture
@@ -84,40 +104,48 @@ def window(qtbot, monkeypatch, tmp_path):
         [["Demo", "1 GiB"]],
     )
     win.cache.store_details(win.site(), 17, asdict(data))
+    store_fixture(win, 17, data.cover)
     for url in [data.cover, *data.links]:
         win.cache.store_thumbnail(url, b"P6\n1 1\n255\nabc")
-    return win
+    yield win
+    win.details.delay.stop()
+    for page in (win.pages[0], win.pages[2]):
+        page.index_timer.stop()
 
 
 def test_property_groups(window, monkeypatch):
     clipboard = Mock()
     monkeypatch.setattr("empremote.torrents.QApplication.clipboard", lambda: clipboard)
     tree = window.details.properties
-    data = details.Details(**window.cache.details(window.site(), 17))
     title = "Collection, " + "long name " * 10
-    data.properties.update(Files=["Video"], Tags=["blue", "green"], Collages=[title])
+    data = details.Details(
+        17,
+        "Demo",
+        None,
+        {"Size": "1 KiB", "Tags": ["blue", "green"]},
+        [title],
+        "",
+        [["Demo", "1 KiB"]],
+    )
     tree.populate(data, show_title=True)
     rows = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
     assert [row.text(0) for row in rows] == [
         "Title",
         "Size",
         "Tags",
-        "File types",
-        "Collages",
         "Links",
         "Extensions",
         "Files",
     ]
-    for group in [*rows[2:6], rows[7]]:
+    for group in [rows[2], rows[3], rows[5]]:
         assert group.isExpanded()
         assert group.text(1) == str(group.childCount())
     assert rows[2].child(1).text(0) == "Tag 2"
     assert rows[2].child(1).text(1) == "green"
-    assert rows[4].child(0).toolTip(1) == title
-    assert rows[5].child(0).text(1) == data.links[0]
-    assert rows[6].text(1) == "No extension × 1"
-    assert rows[7].child(0).text(1) == "Demo  (1 GiB)"
-    tree.setCurrentItem(rows[4].child(0))
+    assert rows[3].child(0).toolTip(1) == title
+    assert rows[4].text(1) == "No extension × 1"
+    assert rows[5].child(0).text(1) == "Demo  (1 KiB)"
+    tree.setCurrentItem(rows[3].child(0))
     tree.copy_value()
     clipboard.setText.assert_called_once_with(title)
     tree.populate(
@@ -164,9 +192,7 @@ def test_file_folders_and_extension_counts(window, monkeypatch):
 
 
 def test_open_without_cover(window, qtbot):
-    data = window.cache.details(window.site(), 17)
-    data["cover"] = None
-    window.cache.store_details(window.site(), 17, data)
+    store_fixture(window, 17, None)
     window.open_torrent(17)
     qtbot.waitUntil(lambda: window.details.data is not None)
     assert window.details.cover.isHidden()
@@ -174,8 +200,10 @@ def test_open_without_cover(window, qtbot):
     assert window.tabs.currentWidget().body.toPlainText() == "Hello"
 
 
-def test_lookup_tabs(window, qtbot):
+def test_lookup_tabs(window, qtbot, monkeypatch):
     w = window
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
     assert w.dockWidgetArea(w.details) == Qt.RightDockWidgetArea
     assert w.details.content.isHidden()
     w.tabs.setCurrentWidget(w.torrents)
@@ -186,12 +214,18 @@ def test_lookup_tabs(window, qtbot):
     qtbot.waitUntil(lambda: tab.files.topLevelItemCount() == 1)
     assert tab.body.toPlainText() == "Hello"
     qtbot.waitUntil(lambda: not w.details.cover.pixmap().isNull())
+    w.cache.clear("details", report=Mock())
+    refresh = next(b for b in tab.findChildren(QPushButton) if b.text() == "Refresh")
+    refresh.click()
+    qtbot.waitUntil(lambda: w.details.data is not None)
+    assert w.cache.history(w.site()) == [(17, "Demo")]
+    session.assert_not_called()
     assert tab.gallery.isHidden()
     tab.scan.click()
     qtbot.waitUntil(lambda: tab.gallery.count() == 1)
     qtbot.waitUntil(lambda: not tab.gallery.item(0).icon().isNull())
     assert not hasattr(w.details, "gallery")
-    assert w.details.properties.topLevelItem(0).text(1) == "1 GiB"
+    assert w.details.properties.topLevelItem(0).text(1) == "17"
     w.tabs.tabBar().moveTab(w.tabs.indexOf(tab), 0)
     w.open_torrent(17)
     assert w.tabs.count() == 6
@@ -205,6 +239,98 @@ def test_lookup_tabs(window, qtbot):
     assert restored.tabs.widget(0).number == 17
     restored.tabs.tabBar().tabButton(0, QTabBar.RightSide).click()
     assert restored.tabs.count() == 5
+
+
+def torrent_file():
+    return lt.bencode(
+        {
+            b"comment": b"https://test.invalid/torrents.php?id=17",
+            b"announce": b"https://tracker.invalid/private/announce",
+            b"info": {
+                b"name": b"Folder",
+                b"files": [{b"path": [b"sub", b"demo.mp4"], b"length": 1024}],
+                b"piece length": 16384,
+                b"pieces": b"x" * 20,
+                b"private": 1,
+            },
+            b"metadata": {
+                b"title": "Demo Unicode ✓".encode(),
+                b"taglist": [b"parallel", b"demo"],
+                b"description": b"[b]Text[/b][url=https://img.invalid/test][img]https://img.invalid/a.jpg[/img][/url]",
+                b"cover url": b"https://img.invalid/cover",
+            },
+        }
+    )
+
+
+def test_single_file_and_optional_cover():
+    entry = lt.bdecode(torrent_file())
+    info = entry[b"info"]
+    del info[b"files"]
+    info.update({b"name": b"clip.mp4", b"length": 100})
+    row = tracker.Torrent("Title", "100 B", "4", "3", "/download", "", 19)
+    data = details.torrent_details(lt.bencode(entry), SITE, row.number, row)
+    assert data.files == [["clip.mp4", "100 B"]]
+    assert data.cover == "https://img.invalid/cover"
+    del entry[b"metadata"][b"cover url"]
+    assert not details.torrent_details(lt.bencode(entry), SITE, row.number, row).cover
+    row.cover = SITE + "/cover"
+    assert (
+        details.torrent_details(lt.bencode(entry), SITE, row.number, row).cover
+        == row.cover
+    )
+
+
+def test_index_reuses_torrent_and_manual_download(tmp_path, monkeypatch):
+    cache = app.Cache(tmp_path / "test.duckdb")
+    client = Mock()
+    blob = torrent_file()
+    client.get.return_value = Mock(
+        content=blob, headers={"content-disposition": "attachment"}, status_code=200
+    )
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    item = tracker.Torrent(
+        "Listing", "1 KiB", "4", "3", "/download?id=19", SITE + "/cover", 19, "Today"
+    )
+    cache.store_sources(SITE, [item])
+    data, cached = details.index_detail(cache, SITE, 19, 0, 1, report=Mock())
+    assert not cached
+    assert data.title == "Demo Unicode ✓"
+    assert data.cover == item.cover
+    assert data.properties == {
+        "ID": "19",
+        "Size": "1.00 KiB",
+        "Seeders": "4",
+        "Leechers": "3",
+        "Tags": ["parallel", "demo"],
+        "Uploaded": "Today",
+    }
+    assert data.files == [["Folder/sub/demo.mp4", "1.00 KiB"]]
+    assert data.description == "**Text**"
+    assert data.links == ["https://img.invalid/test", "https://img.invalid/a.jpg"]
+    assert cache.grid_details(SITE, [19]) == [
+        (19, ["parallel", "demo"], item.cover, "Today")
+    ]
+    assert "private" not in str(asdict(data))
+    assert details.lookup(cache, SITE, 19, report=Mock()) == data
+    tracker.download_torrents(
+        tracker.Listing(SITE, [item], {}), [item], tmp_path, report=Mock(), cache=cache
+    )
+    assert (tmp_path / "19.torrent").read_bytes() == blob
+    client.get.assert_called_once_with(
+        SITE + item.download, timeout=30, allow_redirects=False
+    )
+    client.post.assert_not_called()
+    cache.db.close()
+    cache = app.Cache(tmp_path / "test.duckdb")
+    cache.clear("details", report=Mock())
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
+    assert details.index_detail(cache, SITE, 19, 0, 1, report=Mock()) == (
+        data,
+        True,
+    )
+    session.assert_not_called()
 
 
 def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
@@ -222,21 +348,20 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
             else {}
         )
         ids = [[17], [17, 18], [18, 19]][number - 1]
-        rows = [tracker.Torrent(str(i), "", "", "", "", "", i) for i in ids]
+        rows = [tracker.Torrent(str(i), "", "", "", f"/get/{i}", "", i) for i in ids]
         report("Reading bookmarks", 3, 5)
         return tracker.Listing(
-            url, rows, pages, {}, tracker.urlsplit(site).hostname + "/1"
+            url, rows, pages, tracker.urlsplit(site).hostname + "/1"
         ), number
 
-    def get_torrent(number, host, *, report, open_session):
+    def read_bytes(cache, site, number, source, item, report):
         indexed.append(number)
-        report("Reading properties", 2, 4)
-        return details.Details(number, str(number), "", {"Tags": []}, [], "", [])
+        return torrent_file(), False
 
     monkeypatch.setattr(tracker, "session", nullcontext)
     monkeypatch.setattr(tracker, "read_page", read_page)
     monkeypatch.setattr(tracker, "sleep", Mock())
-    monkeypatch.setattr(details, "get_torrent", get_torrent)
+    monkeypatch.setattr(details, "torrent_bytes", read_bytes)
     window.tabs.setCurrentWidget(page)
     assert not page.toolbar.isEnabled()
     qtbot.waitUntil(lambda: page.view.count() == 3)
@@ -267,32 +392,27 @@ def test_parallel_detail_index(window, qtbot, monkeypatch):
             cookies[number] = self.headers["Cookie"]
             gates[number].wait(15)
             self.send_response(200)
+            self.send_header("Content-Disposition", "attachment")
             self.end_headers()
-            self.wfile.write(PAGE)
+            self.wfile.write(torrent_file())
 
-        def do_POST(self):
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b'[{"name":"parallel"}]')
-
-    profile = Mock()
-    profile.storage_state.return_value = {
-        "cookies": [
+    cookies_for_request = Mock(
+        return_value=[
             {
                 "name": "session",
                 "value": "fixture",
                 "domain": "127.0.0.1",
                 "path": "/",
                 "expires": -1,
-                "httpOnly": True,
                 "secure": False,
-                "sameSite": "Lax",
             }
-        ],
-        "origins": [],
-    }
-    monkeypatch.setattr(details, "session", lambda: nullcontext(profile))
-    monkeypatch.setattr(details, "sleep", Mock())
+        ]
+    )
+    monkeypatch.setattr(browser, "COOKIES", Mock(read_bytes=lambda: b"fixture"))
+    monkeypatch.setattr(browser, "_jar", None)
+    monkeypatch.setattr(browser, "load_cookies", cookies_for_request)
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    monkeypatch.setattr(auth, "sleep", Mock())
     dock = window.activity
     with ThreadingHTTPServer(("127.0.0.1", 0), Tracker) as server:
         Thread(target=server.serve_forever, daemon=True).start()
@@ -301,17 +421,18 @@ def test_parallel_detail_index(window, qtbot, monkeypatch):
         window.preferences.save()
         page = window.pages[2]
         window.tabs.setCurrentWidget(page)
-        page.render(grid_listing(window, [21, 22]))
+        listing = grid_listing(window, [21, 22])
+        for row in listing.rows:
+            row.download = f"/torrents.php?action=download&id={row.number}"
+        page.render(listing)
         qtbot.waitUntil(lambda: len(cookies) == 2, timeout=10000)
         assert cookies == {21: "session=fixture", 22: "session=fixture"}
-        profile.storage_state.assert_called_once()
+        cookies_for_request.assert_called_once()
         assert dock.progress.maximum() == 2
+        assert "Index torrent details" in dock.progress.format()
+        assert dock.bars[1].isHidden()
         for i in (1, 2):
-            assert any(
-                bar.isVisible()
-                and f"Index torrent details · Worker {i}" in bar.format()
-                for bar in dock.bars
-            )
+            assert f"Index torrent details · Worker {i}" in dock.log.toPlainText()
         window.preferences.index_threads.setValue(3)
         window.preferences.save()
         assert dock.index_pool_size == 2
@@ -330,11 +451,12 @@ def test_parallel_detail_index(window, qtbot, monkeypatch):
 def test_single_page_index_stops_on_tracker_change(window, qtbot, monkeypatch):
     page = window.pages[0]
     rows = [
-        tracker.Torrent(str(i), "", "", "", "", SITE + "/cover", i) for i in (18, 19)
+        tracker.Torrent(str(i), "", "", "", f"/get/{i}", SITE + "/cover", i)
+        for i in (18, 19)
     ]
-    fetch = Mock(return_value=details.Details(18, "Demo", "", {"Tags": []}, [], "", []))
-    monkeypatch.setattr(details, "get_torrent", fetch)
-    page.render(tracker.Listing(window.site(), rows, {}, {}))
+    fetch = Mock(return_value=(torrent_file(), False))
+    monkeypatch.setattr(details, "torrent_bytes", fetch)
+    page.render(tracker.Listing(window.site(), rows, {}))
     window.tabs.setCurrentWidget(page)
     qtbot.waitUntil(lambda: page.index_position == 1)
     window.host.setCurrentText(SITE)
@@ -349,10 +471,10 @@ def test_open_from_list(window, qtbot, index):
     w = window
     tab = w.pages[index]
     row = tracker.Torrent(
-        "Demo", "1 GiB", "3", "2", "/download", "https://test.invalid/cover", 17
+        "Demo", "1 GiB", "3", "2", "/get/17", "https://test.invalid/cover", 17
     )
     rows = [("Collection", [row])] if index == 1 else [row]
-    tab.render(tracker.Listing(SITE, rows, {}, {}))
+    tab.render(tracker.Listing(SITE, rows, {}))
     w.tabs.setCurrentWidget(tab)
     item = tab.view.item(0) if index != 1 else tab.view.topLevelItem(0)
     if index == 1:
@@ -375,7 +497,7 @@ def grid_listing(window, numbers):
     rows = [
         tracker.Torrent(str(n), "1 GiB", "2", "0", f"/get/{n}", "", n) for n in numbers
     ]
-    return tracker.Listing(window.site(), rows, {}, {})
+    return tracker.Listing(window.site(), rows, {})
 
 
 def cache_tags(window, number, tags):
@@ -599,7 +721,7 @@ def test_shared_grid_tags(window, qtbot):
 def test_collage_grid(window, qtbot):
     collages = window.pages[1]
     rows = grid_listing(window, [17]).rows
-    collages.render(tracker.Listing(window.site(), [("Collection", rows)], {}, {}))
+    collages.render(tracker.Listing(window.site(), [("Collection", rows)], {}))
     window.tabs.setCurrentWidget(collages)
     collages.view.itemDoubleClicked.emit(collages.view.topLevelItem(0), 0)
     grid = window.tabs.currentWidget()
@@ -621,14 +743,12 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
     started = Event()
     release = Event()
 
-    def fetch(number, site, *, report, open_session):
+    def fetch(cache, site, number, source, item, report):
         started.set()
         release.wait(timeout=3)
-        return details.Details(
-            number, "Old", SITE + "/cover", {"Tags": ["old"]}, [], "", []
-        )
+        return torrent_file(), False
 
-    monkeypatch.setattr(details, "get_torrent", fetch)
+    monkeypatch.setattr(details, "torrent_bytes", fetch)
     search = window.pages[2]
     window.tabs.setCurrentWidget(search)
     search.render(grid_listing(window, [21]))
@@ -642,6 +762,9 @@ def test_replaced_grid_discards_inflight_details(window, qtbot, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])
 def test_favourites_menu(window, qtbot, monkeypatch, mode):
+    # Right-clicking a row also starts the detail dock's delayed lookup.
+    store_fixture(window, 18, SITE + "/cover")
+    store_fixture(window, 19, SITE + "/cover")
     page = window.pages[2]
     window.tabs.setCurrentWidget(page)
     page.layout_mode.setCurrentText(mode)
@@ -752,7 +875,7 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
         rows = grid_listing(window, ids).rows
         for row in rows:
             row.cover = SITE + f"/{row.number}"
-        return tracker.Listing(url, rows, pages, {}, account), number
+        return tracker.Listing(url, rows, pages, account), number
 
     data = b"P6\n1 1\n255\nabc"
 
@@ -796,14 +919,37 @@ def test_fetch_images_resolves_missing_cover_urls(window, qtbot, monkeypatch):
     page.add_rows(page.listing.rows, index_missing=False)
     window.tabs.setCurrentWidget(page)
 
-    def get_torrent(number, site, *, report, open_session):
-        cover = SITE + "/cover" if number == 19 else None
-        return details.Details(number, str(number), cover, {"Tags": []}, [], "", [])
+    client = Mock()
 
-    monkeypatch.setattr(details, "get_torrent", get_torrent)
+    def get(url, **kwargs):
+        data = lt.bdecode(torrent_file())
+        del data[b"metadata"][b"cover url"]
+        if url.endswith("/19"):
+            data[b"metadata"][b"cover url"] = b"https://test.invalid/cover"
+        return Mock(
+            headers={"content-disposition": "attachment"},
+            status_code=200,
+            content=lt.bencode(data),
+        )
+
+    client.get.side_effect = get
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     page.fetch_button.click()
     window.tabs.setCurrentWidget(window.status_page)
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    client.post.assert_not_called()
+    assert sorted(call.args[0] for call in client.get.call_args_list) == [
+        f"{window.site()}/get/{number}" for number in (18, 19)
+    ]
+    covers = {
+        n: cover
+        for n, _, cover, _ in window.cache.grid_details(window.site(), [18, 19])
+    }
+    assert not covers[18]
+    assert covers[19] == SITE + "/cover"
+    page.fetch_button.click()
+    qtbot.waitUntil(lambda: not page.view.loader.isActive())
+    assert client.get.call_count == 2
     assert "No cover for torrent 18" in window.activity.log.toPlainText()
     assert not page.view.numbers[19].icon().isNull()
 
@@ -841,10 +987,11 @@ def test_parallel_image_workers(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: len(started) == 2)
     assert len(set(started.values())) == 2
     assert general.future.running()
-    overall, first, second = dock.bars[1:4]
+    general_bar, overall = dock.bars
+    assert "Busy" in general_bar.format()
+    assert "Fetch Images" in overall.format()
     assert overall.maximum() == 4
-    assert "Worker 1" in first.format() and "Worker 2" in second.format()
-    assert first.maximum() == second.maximum() == 2
+    assert all("Worker" not in bar.format() for bar in dock.bars)
     window.preferences.image_threads.setValue(3)
     window.preferences.save()
     assert dock.image_pool_size == 2

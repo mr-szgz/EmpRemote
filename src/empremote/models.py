@@ -27,5 +27,4 @@ class Listing:
     url: str
     rows: list
     pages: dict
-    cleanup: dict
     account: str | None = None

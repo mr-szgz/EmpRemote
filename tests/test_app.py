@@ -9,12 +9,12 @@ from PySide6.QtCore import QEvent, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from empremote import app, status, tracker
+from empremote.cache import key
 from empremote.images import image
 
 SITE = "https://test.invalid"
 HTML = b"""<div id="userinfo_username"><a href="/user.php?id=1">Test</a></div><div id="content">
-<form><input name="action" value="remove_snatched"><input name="auth" value="fixture">
-<input name="userid" value="1"><input value="Remove Snatched"></form>
+<input name="auth" value="fixture">
 <div class="torrent_grid__torrent">
 <div class="torrent__cover" style="background-image: url(https://test.invalid/cover.png)"></div>
 <h3>Example</h3><span class="seeders">3</span><span class="leechers">1</span><span class="torrent__size">1 GiB</span>
@@ -32,7 +32,7 @@ def isolate_cache(monkeypatch, tmp_path):
 def listing(client, cache):
     url = SITE + tracker.BOOKMARKS
     client.get.return_value.url = url
-    client.get.return_value.body.return_value = HTML
+    client.get.return_value.content = HTML
     page, _ = tracker.read_page(client, url, "Bookmarks", Mock())
     cache.store_bookmarks(page.account, page.rows)
     return page
@@ -42,7 +42,7 @@ def test_previously_grabbed_bookmark():
     client = Mock()
     url = SITE + "/bookmarks.php?page=2"
     client.get.return_value.url = url
-    client.get.return_value.body.return_value = HTML.replace(
+    client.get.return_value.content = HTML.replace(
         b"Download Torrent", b"Previously Grabbed Torrent File"
     ).replace(b"?page=2", b"?page=3")
     page, _ = tracker.read_page(client, url, "Bookmarks", Mock())
@@ -74,7 +74,7 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     window.tabs.setCurrentIndex(1)
     from PySide6.QtWidgets import QLabel, QPushButton, QTabWidget
 
-    assert not {"Load more", "Load All"} & {
+    assert not {"Load more", "Load All", "Bulk remove bookmarks…"} & {
         b.text() for b in page.findChildren(QPushButton)
     }
     assert not page.findChildren(QTabWidget)
@@ -86,34 +86,26 @@ def test_grid(qtbot, monkeypatch, tmp_path):
     page.view.selectAll()
     assert [x.number for x in page.selected()] == [123, 124]
     assert page.download.isEnabled()
-    assert page.footer.itemAt(page.footer.count() - 1).widget() is page.bulk_remove
-    assert page.bulk_remove.isEnabled()
-    assert "all pages" in page.bulk_remove.toolTip()
     newest = tracker.Torrent("Newest", "2 GiB", "1", "0", "/get", "", 125)
     page.scanned(replace(data, rows=[newest, *data.rows]))
     assert page.count_label.text() == "3 bookmarks"
     assert [x.number for x in page.selected()] == [123, 124]
     window.host.setCurrentText("https://other.invalid")
     assert page.view.count() == 0
-    assert not page.bulk_remove.isEnabled()
 
 
-def test_actions(monkeypatch, tmp_path):
+def test_download_torrents(monkeypatch, tmp_path):
     client = Mock()
     cache = app.Cache(app.cache_path())
     data = listing(client, cache)
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
-    monkeypatch.setattr(tracker, "sleep", Mock())
-    client.get.return_value.body.return_value = HTML.replace(b"Next &gt;", b"")
-    tracker.act(data, [], cleanup="Remove Snatched", report=Mock(), cache=cache)
-    assert client.post.call_args.kwargs["form"] == {
-        "action": "remove_snatched",
-        "auth": "fixture",
-        "userid": "1",
-    }
     client.get.return_value.headers = {"content-disposition": "attachment"}
-    client.get.return_value.body.return_value = b"sample"
-    tracker.batch(client, data, data.rows, tmp_path, Mock(), cache)
+    client.get.return_value.content = b"sample"
+    assert (
+        tracker.download_torrents(data, data.rows, tmp_path, report=Mock(), cache=cache)
+        == 1
+    )
+    client.post.assert_not_called()
     assert (tmp_path / "123.torrent").read_bytes() == b"sample"
     assert client.get.call_args.args[0] == SITE + "/torrents.php?action=download&id=123"
 
@@ -143,7 +135,7 @@ def test_mixed_favourites(monkeypatch, action, changed, remaining):
                 HTML[start:end].replace(b"123", str(n).encode())
                 for n in sorted(saved, reverse=True)
             )
-            return Mock(url=url, body=lambda: HTML[:start] + cards + b"</div>")
+            return Mock(url=url, content=HTML[:start] + cards + b"</div>")
         if url == SITE + "/bookmarks.php":
             params = kwargs["params"]
             changes.append(params)
@@ -152,12 +144,7 @@ def test_mixed_favourites(monkeypatch, action, changed, remaining):
             else:
                 saved.remove(params["id"])
             return Mock()
-        number = int(url.split("=")[1])
-        control = "unbookmark" if number in saved else "bookmark"
-        html = HTML.replace(b"123", str(number).encode()).replace(
-            b"unbookmark", control.encode()
-        )
-        return Mock(body=lambda: html)
+        pytest.fail("Unexpected request outside bookmarks")
 
     client.get.side_effect = get
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
@@ -253,7 +240,7 @@ def test_bookmark_activity(qtbot, monkeypatch, tmp_path):
 
     def request(*args, **kwargs):
         gate.wait(timeout=3)
-        return Mock(url=url, status=200, body=lambda: HTML.replace(b"Next &gt;", b""))
+        return Mock(url=url, status_code=200, content=HTML.replace(b"Next &gt;", b""))
 
     client.get.side_effect = request
     monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
@@ -326,7 +313,13 @@ def test_overlapping_activity(qtbot):
     assert dock.progress.maximum() == 0
     assert dock.bars[1].value() == 2
     assert "Visible covers" in dock.bars[1].format()
+    dock.begin(3, "Fetch Images", True)
+    dock.update_task(1, "Reading bookmarks", 1, 4, step=(2, 5))
+    assert len(dock.bars) == 2
+    assert "Visible covers" in dock.bars[1].format()
     dock.finish(1)
+    assert "Fetch Images" in dock.bars[1].format()
+    dock.finish(3)
     assert dock.bars[1].isHidden()
     assert dock.progress.value() == 2
     dock.finish(2, TimeoutError("sensitive URL"))
@@ -339,7 +332,7 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
     data = listing(Mock(), cache)
     cache.store_bookmarks("test.invalid/1", [replace(data.rows[0], number=124)])
     cache.store_thumbnail(data.rows[0].cover, b"thumbnail")
-    cache.store_torrent(SITE + data.rows[0].download, b"torrent")
+    cache.store_torrent_by_key(key(SITE + data.rows[0].download), b"torrent")
     cache.db.close()
     restored = app.Cache(app.cache_path())
     assert [row.number for row in restored.bookmark_rows("test.invalid")] == [124, 123]
@@ -348,9 +341,10 @@ def test_duckdb_reopen_and_reuse(monkeypatch, tmp_path):
         b"thumbnail",
         True,
     )
-    client = Mock()
-    tracker.batch(client, data, data.rows, tmp_path, Mock(), restored)
-    client.get.assert_not_called()
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
+    tracker.download_torrents(data, data.rows, tmp_path, report=Mock(), cache=restored)
+    session.assert_not_called()
     assert (tmp_path / "123.torrent").read_bytes() == b"torrent"
     restored.db.close()
 
@@ -554,7 +548,7 @@ def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
     page.tags.toggle("saved", False)
     newest = replace(page.listing.rows[0], number=3001)
     updated = tracker.Listing(
-        SITE + tracker.BOOKMARKS, [newest, *page.listing.rows], {}, {}
+        SITE + tracker.BOOKMARKS, [newest, *page.listing.rows], {}
     )
     page.scanned(updated)
     page.scanned(updated)
@@ -570,19 +564,18 @@ def test_restart_with_legacy_bookmarks(qtbot, monkeypatch, tmp_path):
 def test_incremental_bookmark_scan(tmp_path, monkeypatch):
     cache = app.Cache(app.cache_path())
     client = Mock()
-    data = listing(client, cache)
+    data = listing(client, Mock())
     cache.store_bookmarks(
         "test.invalid/1",
         [data.rows[0], replace(data.rows[0], number=124)],
-        rebuild=True,
     )
     cache.store_bookmarks("other.invalid/1", [replace(data.rows[0], number=125)])
     client.get.reset_mock()
     client.get.side_effect = [
-        Mock(url=SITE + tracker.BOOKMARKS, body=lambda: HTML.replace(b"123", b"125")),
+        Mock(url=SITE + tracker.BOOKMARKS, content=HTML.replace(b"123", b"125")),
         Mock(
             url=SITE + "/bookmarks.php?page=2",
-            body=lambda: HTML.replace(b"?page=2", b"?page=3"),
+            content=HTML.replace(b"?page=2", b"?page=3"),
         ),
     ]
     monkeypatch.setattr(tracker, "sleep", Mock())
@@ -595,7 +588,7 @@ def test_incremental_bookmark_scan(tmp_path, monkeypatch):
     cache = app.Cache(app.cache_path())
     assert tracker.cached_bookmarks(SITE, cache) == result
     client.get.side_effect = [
-        Mock(url=SITE + tracker.BOOKMARKS, body=lambda: HTML.replace(b"123", b"125"))
+        Mock(url=SITE + tracker.BOOKMARKS, content=HTML.replace(b"123", b"125"))
     ]
     assert tracker.scan_pages(client, SITE, cache, Mock()) == result
     assert client.get.call_count == 3

@@ -91,14 +91,14 @@ def test_settings(qtbot, monkeypatch, tmp_path):
 
 def test_clear(tmp_path):
     cache = Cache(tmp_path / "cache.duckdb")
-    cache.store_torrent("torrent", b"torrent")
+    cache.store_torrent_by_key("torrent", b"torrent")
     cache.store_thumbnail("cover", b"image")
     cache.store_previews(["a"], ["b"])
     report = Mock()
     stats = cache.clear("thumbnails", report=report)
     assert stats["thumbnails"] == (0, 0)
     assert stats["torrent_files"] == (1, 7)
-    assert cache.torrent("torrent") == b"torrent"
+    assert cache.torrent_by_key("torrent") == b"torrent"
     assert all(stat == (0, 0) for stat in cache.clear(None, report=report).values())
 
 

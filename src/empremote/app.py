@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QPushButton,
     QStyle,
     QSystemTrayIcon,
@@ -65,6 +64,9 @@ class Collages(Browser):
 
     def show_rows(self, listing):
         self.update_navigation(listing)
+        self.window.cache.store_sources(
+            self.window.site(), (row for _, rows in listing.rows for row in rows)
+        )
         for title, torrents in listing.rows:
             group = QTreeWidgetItem(self.view, [title])
             for torrent in torrents:
@@ -80,7 +82,7 @@ class Collages(Browser):
         else:
             title, rows = self.listing.rows[self.view.indexOfTopLevelItem(item)]
             tab = Collage(self.window)
-            tab.render(tracker.Listing(self.listing.url, rows, {}, {}))
+            tab.render(tracker.Listing(self.listing.url, rows, {}))
             self.window.add_closable(tab, title)
             self.window.tabs.setCurrentWidget(tab)
 
@@ -131,14 +133,6 @@ class Bookmarks(TorrentGrid):
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(lambda: self.refresh(index_missing=False))
         self.footer.insertWidget(1, self.refresh_button)
-        self.bulk_remove = button(
-            self.footer, "Bulk remove bookmarks…", self.show_removal_options
-        )
-        self.bulk_remove.setToolTip(
-            "Choose a tracker rule, then confirm removal across all pages. "
-            "Filters and selection do not limit removal."
-        )
-        self.removal_menu = QMenu(self.bulk_remove)
         row.addStretch()
         self.count_label = QLabel()
         row.addWidget(self.count_label)
@@ -167,7 +161,7 @@ class Bookmarks(TorrentGrid):
     def show_batch(self, rows):
         if self.listing is None:
             self.listing = tracker.Listing(
-                self.window.site() + tracker.BOOKMARKS, [], {}, {}
+                self.window.site() + tracker.BOOKMARKS, [], {}
             )
         self.add_rows(
             rows, prepend=True, offset=self.streamed, index_missing=self.index_scan
@@ -198,7 +192,6 @@ class Bookmarks(TorrentGrid):
         self.index_scan = index_missing
         self.streamed = 0
         self.refresh_button.setEnabled(False)
-        self.bulk_remove.setEnabled(False)
         self.fetch_button.setEnabled(False)
         self.window.connection.setEnabled(False)
         self.pages_job.start(
@@ -212,22 +205,6 @@ class Bookmarks(TorrentGrid):
             lambda listing: self.scanned(listing, self.streamed, self.index_scan),
         )
 
-    def show_removal_options(self):
-        self.window.job.start(
-            "Read bookmark removal options",
-            partial(tracker.bookmark_actions, self.window.site()),
-            self.populate_removal_menu,
-        )
-
-    def populate_removal_menu(self, listing):
-        menu = self.removal_menu
-        menu.clear()
-        for label in listing.cleanup:
-            menu.addAction(label + "…", partial(self.confirm_removal, listing, label))
-        if not listing.cleanup:
-            menu.addAction("No bulk removal options available").setEnabled(False)
-        menu.popup(self.bulk_remove.mapToGlobal(self.bulk_remove.rect().bottomLeft()))
-
     def show_rows(self, listing):
         super().show_rows(listing)
         self.update_count()
@@ -237,31 +214,6 @@ class Bookmarks(TorrentGrid):
         self.count_label.setText(
             f"{count:,} bookmark" if count == 1 else f"{count:,} bookmarks"
         )
-        self.bulk_remove.setEnabled(bool(count) and not self.pages_job.isActive())
-
-    def confirm_removal(self, listing, label):
-        if (
-            QMessageBox.question(
-                self,
-                "Bulk remove bookmarks",
-                f"Apply “{label}” to bookmarks on {listing.account}?\n\n"
-                "This removes all matching bookmarks from the tracker across "
-                "all pages, including hidden and unselected bookmarks.",
-                defaultButton=QMessageBox.No,
-            )
-            == QMessageBox.Yes
-        ):
-            self.window.job.start(
-                label,
-                partial(
-                    tracker.act,
-                    listing,
-                    [],
-                    cleanup=label,
-                    cache=self.window.cache,
-                ),
-                self.render,
-            )
 
 
 class Window(QMainWindow):

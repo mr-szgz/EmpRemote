@@ -47,7 +47,7 @@ class Settings(QWidget):
         ages = QFormLayout()
         self.age = QSpinBox(minimum=1, maximum=525600, suffix=" min")
         self.age.setMaximumWidth(145)
-        ages.addRow("Details and preview link lifetime", self.age)
+        ages.addRow("Preview link lifetime", self.age)
         form.addLayout(ages)
         self.table = QWidget()
         form.addWidget(self.table)

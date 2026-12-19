@@ -78,7 +78,7 @@ class TorrentTab(QWidget):
         self.scan.clicked.connect(self.scan_links)
         row.addWidget(self.scan)
         refresh = QPushButton("Refresh")
-        refresh.clicked.connect(lambda: window.details.select(number, refresh=True))
+        refresh.clicked.connect(lambda: window.details.select(number))
         row.addWidget(refresh)
         content = QSplitter(Qt.Vertical)
         layout.addWidget(content)
@@ -192,9 +192,7 @@ class PropertyList(QTreeWidget):
         if show_title:
             self.add_value("Title", data.title)
         for label, value in data.properties.items():
-            if label == "Files":
-                self.add_group("File types", "Type", value)
-            elif isinstance(value, list):
+            if isinstance(value, list):
                 self.add_group(label, label.removesuffix("s"), value)
             elif value:
                 self.add_value(label, value)
@@ -229,11 +227,10 @@ class DetailDock(QDockWidget):
         self.content.hide()
         self.visibilityChanged.connect(self.load_cover)
 
-    def select(self, number, *, refresh=False):
+    def select(self, number):
         self.delay.stop()
         self.generation += 1
         self.number = number
-        self.refresh = refresh
         self.data = None
         self.cover.clear()
         self.properties.clear()
@@ -250,7 +247,6 @@ class DetailDock(QDockWidget):
                     self.window.cache,
                     self.window.site(),
                     self.number,
-                    self.refresh,
                 ),
                 partial(self.receive, self.generation),
             )

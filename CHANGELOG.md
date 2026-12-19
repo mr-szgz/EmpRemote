@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added sorting by size, title, and upload date to every torrent grid, with an option to restore tracker order.
 - Added collapsible folders with file counts and a summary of file counts by extension to Torrent Details.
 
+### Changed
+
+- Limited Activity to two progress bars and moved individual worker updates to the log.
+- Switched indexing, Torrent Details, and Refresh to read metadata from cached `.torrent` files with libtorrent. EMP marks a torrent as grabbed when the app downloads a missing file.
+- Shared cached files between indexing, viewing properties, and saving torrents. Linked previously cached files to their EMP listing IDs.
+- Limited opening torrents by ID or listing URL to entries with a known download link or cached file.
+- Shared the encrypted sign-in session across workers and spaced tracker requests at least two seconds apart.
+
+### Removed
+
+- Removed bulk bookmark cleanup. Add to Favourites and Remove from Favourites still apply to selected torrents.
+- Removed requests for torrent details pages and separate tag lists.
+
 ### Fixed
 
 - Excluded the file table header from the Files list and file counts in Torrent Details.

@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +23,7 @@ class Task:
     start: float
     background: bool
     pool: ThreadPoolExecutor
+    log_only: bool
     done: int = 0
     total: int = 0
     step: tuple[str, int, int] | None = None
@@ -41,7 +41,6 @@ class Activity(QDockWidget):
         self.image_pool = ThreadPoolExecutor(max_workers=image_threads)
         self.index_threads = self.index_pool_size = index_threads
         self.index_pool = ThreadPoolExecutor(max_workers=index_threads)
-        self.bars = []
         self.clock = QTimer(self, interval=1000)
         self.clock.timeout.connect(self.display)
         panel = QWidget()
@@ -55,21 +54,15 @@ class Activity(QDockWidget):
         self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.log.verticalScrollBar().rangeChanged.connect(self.scroll_to_bottom)
-        self.progress_area = QScrollArea(widgetResizable=True)
-        self.progress_area.setFrameShape(QScrollArea.NoFrame)
-        bars = QWidget()
-        self.progress_layout = QVBoxLayout(bars)
-        self.progress_layout.setContentsMargins(0, 0, 0, 0)
-        self.progress_area.setWidget(bars)
-        self.progress_area.setFixedHeight(22)
-        layout.addWidget(self.progress_area)
+        self.bars = (QProgressBar(), QProgressBar())
+        for bar in self.bars:
+            bar.setMinimumHeight(22)
+            layout.addWidget(bar)
+        self.bars[1].hide()
         layout.addWidget(self.log, stretch=1)
-        self.progress = QProgressBar()
-        self.progress.setMinimumHeight(22)
+        self.progress = self.bars[0]
         self.progress.setValue(0)
         self.progress.setFormat("Idle")
-        self.progress_layout.addWidget(self.progress)
-        self.bars.append(self.progress)
 
     def configure_threads(self, threads):
         self.threads = threads
@@ -107,10 +100,10 @@ class Activity(QDockWidget):
         self.log.appendPlainText(f"{stamp}  {text}")
         self.scroll_to_bottom()
 
-    def begin(self, key, name, background=False, *, pool=None):
+    def begin(self, key, name, background=False, *, pool=None, log_only=False):
         self.clock.start()
         self.active[key] = Task(
-            name, monotonic(), background, self.pool if pool is None else pool
+            name, monotonic(), background, self.pool if pool is None else pool, log_only
         )
         self.update_task(key, "Started")
 
@@ -121,7 +114,8 @@ class Activity(QDockWidget):
             task.step = (message, *step)
         count = f"  {done:,}/{total:,}" if total else ""
         self.write(f"[{task.name}] {message}{count}")
-        self.display()
+        if not task.log_only:
+            self.display()
 
     def finish(self, key, error=None, *, cancelled=False):
         task = self.active.pop(key)
@@ -142,11 +136,7 @@ class Activity(QDockWidget):
             self.display()
         else:
             self.clock.stop()
-            for bar in self.bars[1:]:
-                bar.hide()
-            self.progress_area.setFixedHeight(
-                max(22, self.progress.sizeHint().height())
-            )
+            self.bars[1].hide()
             self.progress.setRange(0, 100)
             self.progress.setValue(100 if result == "Completed" else 0)
             self.progress.setFormat(f"{task.name}   {result}")
@@ -156,25 +146,16 @@ class Activity(QDockWidget):
 
     def display(self):
         # Keep foreground operations visible while previous covers finish.
-        tasks = sorted(self.active.values(), key=lambda item: item.background)
+        tasks = sorted(
+            (item for item in self.active.values() if not item.log_only),
+            key=lambda item: item.background,
+        )
         task = tasks[0]
         duration = int(monotonic() - task.start)
         self.status.showMessage(f"{task.name}  {duration // 60:02}:{duration % 60:02}")
-        rows = []
-        for item in tasks:
-            rows.append((item.name, item.done, item.total))
-            if item.step is not None:
-                rows.append(item.step)
-        count = min(len(rows), 5)
-        height = max(22, self.progress.sizeHint().height())
-        self.progress_area.setFixedHeight(
-            count * height + (count - 1) * self.progress_layout.spacing()
-        )
-        while len(self.bars) < len(rows):
-            bar = QProgressBar()
-            bar.setMinimumHeight(22)
-            self.progress_layout.addWidget(bar)
-            self.bars.append(bar)
+        rows = [(item.name, item.done, item.total) for item in tasks[:2]]
+        if len(rows) == 1 and task.step is not None:
+            rows.append(task.step)
         for bar, (name, done, total) in zip(self.bars, rows):
             bar.setRange(0, total)
             bar.setValue(done)
