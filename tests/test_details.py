@@ -853,6 +853,84 @@ def test_grid_sort(window, grid_type, qtbot):
     assert order("Tracker order") == [33, 34, 30, 31, 32]
 
 
+def test_shared_sort_options(window, qtbot):
+    def options(page):
+        menu = page.sort_order
+        return [(menu.itemText(i), menu.itemData(i)) for i in range(menu.count())]
+
+    expected = options(window.by_kind("Bookmarks"))
+    for page in window.pages:
+        assert options(page) == expected
+        if isinstance(page, app.Collages):
+            group = page.group_tab(window)
+            qtbot.addWidget(group)
+            assert options(group) == expected
+
+
+@pytest.mark.parametrize("layout", ["Grid", "Masonry"])
+@pytest.mark.parametrize("deferred", [False, True])
+def test_grid_account_and_seeder_sort(window, layout, deferred):
+    page = window.by_kind("Notifications" if deferred else "Collages")
+    page.layout_mode.setCurrentText(layout)
+    rows = grid_listing(window, [30, 31, 32, 33]).rows
+    for row, seeds in zip(rows, ["10", "100", "2", "1,000"], strict=True):
+        row.seeds = seeds
+    if deferred:
+        page.cached_details = {}
+        page.defer_rows(rows[:3])
+    else:
+        page.add_rows(rows[:3], index_missing=False)
+
+    def visible():
+        return [
+            page.item_id(item)
+            for i in range(page.view.count())
+            if not (item := page.view.item(i)).isHidden()
+        ]
+
+    page.sort_order.setCurrentText("Most seeders first")
+    assert visible() == [31, 30, 32]
+    if deferred:
+        page.defer_rows(rows[3:])
+    else:
+        page.add_rows(rows[3:], index_missing=False)
+    assert visible() == [33, 31, 30, 32]
+    page.sort_order.setCurrentText("Fewest seeders first")
+    assert visible() == [32, 30, 31, 33]
+    page.view.numbers[30].setSelected(True)
+    page.sort_order.setCurrentText("Snatched first")
+    page.update_statuses(window.site(), {32: (True, True), 31: (False, True)})
+    assert visible() == [32, 30, 31, 33]
+    page.sort_order.setCurrentText("Snatched last")
+    assert visible() == [30, 31, 33, 32]
+    page.sort_order.setCurrentText("Grabbed first")
+    assert visible() == [31, 32, 30, 33]
+    window.cache.mark_grabbed(window.site(), 33)
+    assert visible() == [31, 32, 33, 30]
+    assert page.view.numbers[30].isSelected()
+    page.sort_order.setCurrentText("Grabbed last")
+    assert visible() == [30, 31, 32, 33]
+    page.status_filter.setCurrentText("Grabbed")
+    page.sort_order.setCurrentText("Snatched first")
+    assert visible() == [32, 31, 33]
+    page.sort_order.setCurrentText("Tracker order")
+    assert visible() == [31, 32, 33]
+
+
+def test_status_sort_promotes_unloaded_result(window):
+    page = window.by_kind("Bookmarks")
+    page.hide_snatched.setChecked(False)
+    page.render(grid_listing(window, range(200, 400)), cached_details={})
+    page.sort_order.setCurrentText("Grabbed first")
+    assert 399 not in page.view.numbers
+    page.update_statuses(window.site(), {399: (False, True)})
+    assert page.item_id(page.view.item(0)) == 399
+    page.append_rows()
+    assert page.item_id(page.view.item(0)) == 399
+    page.sort_order.setCurrentText("Tracker order")
+    assert page.item_id(page.view.item(0)) == 200
+
+
 @pytest.mark.parametrize("page_index", [1, 2, 3])
 def test_grid_status_filter(window, page_index):
     bookmarks = window.pages[0]

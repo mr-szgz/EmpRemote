@@ -120,6 +120,15 @@ class CoverDelegate(QStyledItemDelegate):
             painter.restore()
 
 
+SORT_KEYS = {
+    "size": lambda row: row.size_mb,
+    "title": lambda row: row.title.casefold(),
+    "seeds": lambda row: int(row.seeds.replace(",", "")),
+    "snatched": lambda row: row.snatched is True,
+    "grabbed": lambda row: row.grabbed is True,
+}
+
+
 class TorrentItem(QListWidgetItem):
     def __init__(self, torrent):
         super().__init__()
@@ -232,15 +241,10 @@ class Grid(QListWidget):
 
     def sort_torrents(self, field, reverse):
         items = self.tracker_order
-        if field == "size":
+        if field in SORT_KEYS:
+            key = SORT_KEYS[field]
             items = sorted(
-                items, key=lambda i: i.data(Qt.UserRole).size_mb, reverse=reverse
-            )
-        elif field == "title":
-            items = sorted(
-                items,
-                key=lambda i: i.data(Qt.UserRole).title.casefold(),
-                reverse=reverse,
+                items, key=lambda i: key(i.data(Qt.UserRole)), reverse=reverse
             )
         elif field == "uploaded":
             dated = [item for item in items if item.uploaded is not None]
@@ -592,6 +596,12 @@ class TorrentGrid(Browser):
         self.sort_order.addItem("Title Z–A", ("title", True))
         self.sort_order.addItem("Newest uploads first", ("uploaded", True))
         self.sort_order.addItem("Oldest uploads first", ("uploaded", False))
+        self.sort_order.addItem("Snatched first", ("snatched", True))
+        self.sort_order.addItem("Snatched last", ("snatched", False))
+        self.sort_order.addItem("Grabbed first", ("grabbed", True))
+        self.sort_order.addItem("Grabbed last", ("grabbed", False))
+        self.sort_order.addItem("Most seeders first", ("seeds", True))
+        self.sort_order.addItem("Fewest seeders first", ("seeds", False))
         self.sort_order.currentIndexChanged.connect(self.sort_rows)
         results = QWidget()
         layout = QVBoxLayout(results)
@@ -720,10 +730,8 @@ class TorrentGrid(Browser):
     def order_deferred(self):
         field, reverse = self.sort_order.currentData()
         rows = list(self.deferred.values())
-        if field == "title":
-            rows.sort(key=lambda row: row.title.casefold(), reverse=reverse)
-        elif field == "size":
-            rows.sort(key=lambda row: row.size_mb, reverse=reverse)
+        if field in SORT_KEYS:
+            rows.sort(key=SORT_KEYS[field], reverse=reverse)
         elif field == "uploaded":
 
             def uploaded(row):
@@ -810,6 +818,7 @@ class TorrentGrid(Browser):
         if site != self.window.site():
             return
         reorder = False
+        field = self.sort_order.currentData()[0]
         for number, (snatched, grabbed) in statuses.items():
             item = self.view.numbers.get(number)
             if number in self.deferred:
@@ -828,11 +837,13 @@ class TorrentGrid(Browser):
             if number in self.deferred:
                 self.deferred[number] = updated
                 reorder = True
+            elif field in ("snatched", "grabbed"):
+                reorder |= getattr(row, field) != getattr(updated, field)
             if item is not None:
                 item.setData(Qt.UserRole, updated)
                 self.filter_item(number)
         if reorder:
-            self.order_deferred()
+            self.sort_rows()
 
     def refresh_bookmarked(self):
         if self.status_filter.currentText() == "Bookmarked":

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-19
+
+### Added
+
+- Added sorting by seeder count, Snatched status, and Grabbed status to every torrent grid. Choose either direction without changing filters, or select Tracker order to restore the original sequence.
+- Kept Grid and Masonry results in the selected order as more torrents loaded or account status changed.
+
 ## [0.21.0] - 2026-12-19
 
 ### Changed
