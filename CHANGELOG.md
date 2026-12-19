@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-19
+
+### Changed
+
+- Deferred loading cached bookmarks and notifications until their tabs open. Cards and covers now load in batches of 128 as you scroll.
+- Kept bookmark badges available at startup without loading the Bookmarks grid.
+
+### Fixed
+
+- Preserved the order of results when sorting or clearing a filter in a partially loaded grid.
+- Prevented a pending cache read from undoing a newer bookmark change on screen.
+
 ## [0.18.0] - 2026-12-19
 
 ### Added

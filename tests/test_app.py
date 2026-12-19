@@ -751,14 +751,20 @@ def test_restart_with_cached_bookmarks(qtbot, monkeypatch, tmp_path):
     window = app.Window()
     qtbot.addWidget(window)
     page = window.pages[0]
-    assert page.count_label.text() == "3,000 bookmarks"
+    assert page.view.count() == 0
+    assert page.listing is None
+    assert window.is_bookmarked(3000)
+    assert not window.is_bookmarked(3001)
     assert "3001" not in [tab.kind for tab in window.tab_widgets()]
-    assert list(page.view.numbers) == list(range(1, 3001))
-    assert len(page.tags.index["saved"]) == 3000
-    assert window.cache.source_ids(SITE, list(range(1, 3001))) == set(range(1, 3001))
-    assert page.index_numbers == []
+    assert not window.cache.source_ids(SITE, [1, 3000])
     window.show()
     window.tabs.setCurrentWidget(page)
+    qtbot.waitUntil(lambda: page.view.count() == 128)
+    assert page.count_label.text() == "3,000 bookmarks"
+    assert list(page.view.numbers) == list(range(1, 129))
+    assert len(page.tags.index["saved"]) == 3000
+    assert window.cache.source_ids(SITE, [1, 128, 3000]) == {1, 128}
+    assert page.index_numbers == []
     qtbot.waitUntil(lambda: not page.index_timer.isActive())
     assert not page.index_job.isActive()
     session.assert_not_called()
@@ -779,6 +785,89 @@ def test_restart_with_cached_bookmarks(qtbot, monkeypatch, tmp_path):
     assert page.view.item(0).isHidden()
     assert page.index_numbers == [3001]
     page.reset()
+
+
+@pytest.mark.parametrize("active", ["Status", "Notifications"])
+def test_lazy_notifications(qtbot, monkeypatch, tmp_path, active):
+    cache = app.Cache(app.cache_path())
+    rows = [
+        tracker.Torrent(f"Notice {i}", "1 GiB", "2", "1", f"/get/{i}", None, i)
+        for i in range(1, 7501)
+    ]
+    cache.store_notifications(
+        tracker.Listing(
+            SITE + tracker.NOTIFICATIONS,
+            [("First", rows[:7000]), ("Second", rows[7000:])],
+            {},
+            "test.invalid/1",
+            {row.download: f"/clear/{row.number}" for row in rows},
+        )
+    )
+    cache.db.close()
+    settings = QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat)
+    settings.setValue("site", SITE)
+    settings.setValue("tabOrder", ["Status", "Notifications"])
+    settings.setValue("activeTab", active)
+    monkeypatch.setattr(app, "QSettings", lambda *args: settings)
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    session = Mock()
+    monkeypatch.setattr(tracker, "session", session)
+    notifications = Mock(wraps=tracker.cached_notifications)
+    monkeypatch.setattr(tracker, "cached_notifications", notifications)
+    window = app.Window()
+    qtbot.addWidget(window)
+    page = window.notifications
+    assert page.view.count() == 0
+    window.show()
+    if active == "Status":
+        notifications.assert_not_called()
+        window.tabs.setCurrentWidget(page)
+    qtbot.waitUntil(lambda: page.view.count() == 128)
+    assert page.count_label.text() == "7,500 torrents"
+    assert page.collection.count() == 3
+    bar = page.view.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 0)
+    bar.setValue(bar.maximum())
+    qtbot.waitUntil(lambda: page.view.count() == 256)
+    page.title_filter.setText("Notice 7500")
+    assert not page.view.numbers[7500].isHidden()
+    assert page.view.count() < 300
+    page.title_filter.clear()
+    assert page.view.numbers[7500].isHidden()
+    assert not page.view.numbers[256].isHidden()
+    bar.setValue(bar.maximum())
+    qtbot.waitUntil(lambda: 384 in page.view.numbers)
+    assert page.view.numbers[7500].isHidden()
+    page.collection.setCurrentText("Second")
+    assert page.count_label.text() == "500 torrents"
+    assert page.view.count() == 128
+    page.sort_order.setCurrentText("Title Z–A")
+    assert page.item_id(page.view.item(0)) == 7500
+    assert page.view.numbers[7001].isHidden()
+    page.view.numbers[7500].setSelected(True)
+    page.sort_order.setCurrentText("Tracker order")
+    assert not page.view.numbers[7500].isHidden()
+    assert page.view.numbers[7500].isSelected()
+    assert page.view.count() == 500
+    page.sort_order.setCurrentText("Title Z–A")
+    page.open_collection()
+    group = window.tabs.currentWidget()
+    assert group.view.count() == 128
+    assert group.count_label.text() == "500 torrents"
+    page.cleared({"/clear/7500"})
+    assert group.count_label.text() == "499 torrents"
+    assert page.collection.currentText() == "Second"
+    assert page.count_label.text() == "499 torrents"
+    assert page.view.count() == 128
+    assert page.item_id(page.view.item(0)) == 7499
+    group.view.selectAll()
+    assert len(group.selected()) == 499
+    window.tabs.setCurrentWidget(window.status_page)
+    window.tabs.setCurrentWidget(page)
+    notifications.assert_called_once()
+    session.assert_not_called()
 
 
 def test_incremental_bookmark_scan(tmp_path, monkeypatch):

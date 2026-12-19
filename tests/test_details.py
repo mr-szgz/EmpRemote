@@ -879,6 +879,41 @@ def test_grid_status_filter(window, page_index):
     assert visible() == {30, 31, 32}
 
 
+def test_bookmark_action_does_not_build_unopened_grid(window):
+    bookmarks = window.pages[0]
+    bookmarks.apply_bookmark_change(grid_listing(window, [17, 18]))
+    assert window.is_bookmarked(18)
+    assert bookmarks.view.count() == 0
+    assert bookmarks.listing is None
+    bookmarks.apply_bookmark_change(grid_listing(window, [17]))
+    assert not window.is_bookmarked(18)
+
+
+def test_bookmark_change_supersedes_pending_restore(window, qtbot, monkeypatch):
+    from threading import Event
+
+    bookmarks = window.pages[0]
+    saved = grid_listing(window, [17])
+    started = Event()
+    release = Event()
+
+    def read(site, cache):
+        started.set()
+        assert release.wait(5)
+        return saved
+
+    monkeypatch.setattr(tracker, "cached_bookmarks", read)
+    window.tabs.setCurrentWidget(bookmarks)
+    qtbot.waitUntil(started.is_set)
+    window.tabs.setCurrentWidget(window.status_page)
+    bookmarks.apply_bookmark_change(grid_listing(window, [18]))
+    release.set()
+    qtbot.waitUntil(lambda: not bookmarks.restore_job.isActive())
+    assert window.bookmark_ids == {18}
+    assert bookmarks.listing is None
+    assert bookmarks.view.count() == 0
+
+
 def test_removing_bookmark_preserves_other_filtered_selections(window):
     bookmarks, _, search, _ = window.pages
     bookmarks.scanned(grid_listing(window, [30, 31]), index_missing=False)
@@ -1203,6 +1238,7 @@ def test_notifications(window, qtbot, monkeypatch):
     assert window.cache.measure(report=Mock())["notifications"][0] == 4
     page.reset()
     page.restore()
+    qtbot.waitUntil(lambda: not page.restore_job.isActive())
     assert list(page.view.numbers) == [17, 18, 19, 20]
     page.collection.setCurrentText("compiled")
     assert list(page.view.numbers) == [17, 18, 19]
@@ -1464,7 +1500,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
         assert operation.func is tracker.change_bookmarks
         assert [row.number for row in operation.args[1]] == numbers
         assert operation.args[2] == action
-        assert receive == window.pages[0].scanned
+        assert receive == window.pages[0].apply_bookmark_change
 
 
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])

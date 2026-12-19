@@ -4,6 +4,7 @@ from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import distribution, version
+from urllib.parse import urlsplit
 
 import qt_themes
 from PySide6.QtCore import (
@@ -73,21 +74,24 @@ class Collage(TorrentGrid):
         self.update_count()
 
     def show_rows(self, listing):
-        self.add_rows(listing.rows, index_missing=False)
+        if self.cached_details is not None:
+            self.defer_rows(listing.rows)
+        else:
+            self.add_rows(listing.rows, index_missing=False)
         self.update_count()
 
     def update_count(self):
-        count = self.view.count()
+        count = self.total_rows()
         self.count_label.setText("1 torrent" if count == 1 else f"{count:,} torrents")
         self.update_index_button()
 
     def update_index_button(self):
         self.index_button.setEnabled(
-            not self.index_job.isActive()
-            and any(n not in self.tags.indexed for n in self.view.numbers)
+            not self.index_job.isActive() and len(self.tags.indexed) < self.total_rows()
         )
 
     def index_missing(self):
+        self.finish_rows()
         self.index_numbers = [
             n for n in self.view.numbers if n not in self.tags.indexed
         ]
@@ -152,14 +156,20 @@ class Collages(Collage):
             if index
             else [row for _, torrents in self.listing.rows for row in torrents]
         )
-        self.add_rows(rows, index_missing=False)
+        if self.cached_details is not None:
+            self.defer_rows(rows)
+        else:
+            self.add_rows(rows, index_missing=False)
         self.update_count()
 
     def open_collection(self):
         title, rows = self.listing.rows[self.collection.currentIndex() - 1]
         tab = self.group_tab(self.window)
         tab.group_name = title
-        tab.render(replace(self.listing, rows=rows, pages={}))
+        tab.render(
+            replace(self.listing, rows=rows, pages={}),
+            cached_details=self.cached_details,
+        )
         self.window.add_closable(tab, title)
         self.window.tabs.setCurrentWidget(tab)
 
@@ -207,7 +217,70 @@ class NotificationGroup(NotificationActions, Collage):
     parent_kind = "Notifications"
 
 
-class Notifications(NotificationActions, Collages):
+class CachedGrid:
+    def __init__(self, window):
+        super().__init__(window)
+        self.restore_job = Job(self, window.activity, pool=window.cache_pool)
+
+    def restore(self, *, scan=True):
+        if self.restore_job.isActive():
+            return
+        site = self.window.site()
+        cache = self.window.cache
+        notifications = self.kind == "Notifications"
+        reader = (
+            tracker.cached_notifications if notifications else tracker.cached_bookmarks
+        )
+
+        def read(*, report):
+            report("Reading cached rows")
+            listing = reader(site, cache)
+            rows = (
+                [row for _, group in listing.rows for row in group]
+                if notifications
+                else listing.rows
+            )
+            numbers = list(dict.fromkeys(row.number for row in rows))
+            if not numbers:
+                return listing, {}
+            report(f"Reading details for {len(numbers):,} torrents")
+            details = {
+                number: (tags, cover, uploaded)
+                for number, tags, cover, uploaded in cache.grid_details(site, numbers)
+            }
+            statuses = {
+                number: (snatched, grabbed)
+                for number, snatched, grabbed in cache.source_statuses(site, numbers)
+            }
+            for row in rows:
+                if (
+                    row.number in statuses
+                    and row.snatched is None
+                    and row.grabbed is None
+                ):
+                    row.snatched, row.grabbed = statuses[row.number]
+            return listing, details
+
+        def restored(result):
+            if self.listing is not None:
+                return
+            if site != self.window.site():
+                if self.window.tabs.currentWidget() is self:
+                    self.restore(scan=False)
+                return
+            listing, details = result
+            if listing.rows:
+                self.render(listing, cached_details=details)
+                self.window.activity.write(
+                    f"[{self.kind}] Restored {self.total_rows():,} torrents from DuckDB"
+                )
+            elif scan and self.window.tabs.currentWidget() is self:
+                self.refresh()
+
+        self.restore_job.start(f"Read cached {self.kind.lower()}", read, restored)
+
+
+class Notifications(CachedGrid, NotificationActions, Collages):
     kind = "Notifications"
     paginated = False
     all_groups = "All notifications"
@@ -220,18 +293,8 @@ class Notifications(NotificationActions, Collages):
         self.page_received.connect(self.show_batch)
         self.pages_job.finished.connect(self.scan_finished)
 
-    def restore(self):
-        read = partial(
-            tracker.cached_notifications, self.window.site(), self.window.cache
-        )
-        listing = self.window.startup.run(read) if self.window.startup else read()
-        if listing.rows:
-            self.render(listing)
-            self.window.activity.write(
-                f"[Notifications] Restored {self.view.count():,} notifications from DuckDB"
-            )
-
     def refresh(self):
+        self.finish_rows()
         self.seen = {
             (name, row.download)
             for name, rows in (self.listing.rows if self.listing else [])
@@ -314,17 +377,21 @@ class Notifications(NotificationActions, Collages):
                     for download, link in listing.clear_links.items()
                     if link not in links
                 },
-            )
+            ),
+            cached_details=self.cached_details,
         )
 
-    def render(self, listing):
+    def render(self, listing, *, cached_details=None):
         group = self.collection.currentText()
-        super().render(listing)
+        super().render(listing, cached_details=cached_details)
         self.collection.setCurrentText(group)
         groups = dict(listing.rows)
         for tab in self.window.tab_widgets():
             if isinstance(tab, NotificationGroup):
-                tab.render(replace(listing, rows=groups.get(tab.group_name, [])))
+                tab.render(
+                    replace(listing, rows=groups.get(tab.group_name, [])),
+                    cached_details=cached_details,
+                )
 
 
 class Search(TorrentGrid):
@@ -358,7 +425,7 @@ class Search(TorrentGrid):
         )
 
 
-class Bookmarks(TorrentGrid):
+class Bookmarks(CachedGrid, TorrentGrid):
     page_received = Signal(list)
     kind = "Bookmarks"
     index_title = "Index bookmark details"
@@ -404,18 +471,6 @@ class Bookmarks(TorrentGrid):
         super().reset()
         self.update_count()
 
-    def restore(self):
-        read = partial(tracker.cached_bookmarks, self.window.site(), self.window.cache)
-        result = self.window.startup.run(read) if self.window.startup else read()
-        if result.rows:
-            self.listing = result
-            self.add_rows(result.rows, index_missing=False)
-            self.queue_covers(self.view.numbers)
-            self.update_count()
-            self.window.activity.write(
-                f"[Bookmarks] Restored {self.view.count():,} bookmarks from DuckDB"
-            )
-
     def show_batch(self, rows):
         if self.pages_job.cancelled:
             return
@@ -429,7 +484,17 @@ class Bookmarks(TorrentGrid):
         self.streamed += len(rows)
         self.update_count()
 
+    def apply_bookmark_change(self, listing):
+        if self.listing is None and self.window.tabs.currentWidget() is not self:
+            if self.restore_job.isActive():
+                self.restore_job.cancel_sequence()
+            self.window.bookmark_ids = {row.number for row in listing.rows}
+            self.window.bookmarks_changed.emit()
+            return
+        self.scanned(listing)
+
     def scanned(self, listing, streamed=0, index_missing=True):
+        self.finish_rows()
         if self.listing is None and not streamed and index_missing:
             self.render(listing)
             return
@@ -483,6 +548,7 @@ class Bookmarks(TorrentGrid):
         )
 
     def start_scan(self, title, operation, index_missing):
+        self.finish_rows()
         self.index_scan = index_missing
         self.streamed = 0
         self.refresh_button.setEnabled(False)
@@ -524,14 +590,19 @@ class Bookmarks(TorrentGrid):
         )
 
     def show_rows(self, listing):
-        super().show_rows(listing)
+        if self.cached_details is not None:
+            self.defer_rows(listing.rows, covers=True)
+        else:
+            super().show_rows(listing)
         self.update_count()
 
     def update_count(self):
-        count = self.view.count()
+        count = self.total_rows()
         self.count_label.setText(
             f"{count:,} bookmark" if count == 1 else f"{count:,} bookmarks"
         )
+        if self.listing is not None:
+            self.window.bookmark_ids = set(self.deferred or self.view.numbers)
         self.window.bookmarks_changed.emit()
 
 
@@ -539,7 +610,7 @@ class StartupProgress(QProgressDialog):
     ready = Signal()
 
     def __init__(self, window):
-        super().__init__("", "", 0, 500, window)
+        super().__init__("", "", 0, 400, window)
         self.setWindowTitle("Starting EmpRemote")
         self.setCancelButton(None)
         self.setMinimumDuration(500)
@@ -549,7 +620,7 @@ class StartupProgress(QProgressDialog):
         self.ready.connect(self.loop.quit, Qt.QueuedConnection)
 
     def step(self, number, message, percent=0):
-        self.setLabelText(f"Step {number} of 5 - {message}")
+        self.setLabelText(f"Step {number} of 4 - {message}")
         self.setValue((number - 1) * 100 + percent)
         QApplication.processEvents()
 
@@ -558,30 +629,6 @@ class StartupProgress(QProgressDialog):
         future.add_done_callback(lambda _: self.ready.emit())
         self.loop.exec()
         return future.result()
-
-    def restore_rows(self, grid, rows):
-        site = grid.window.site()
-        cache = grid.window.cache
-        step = 2 if isinstance(grid, Bookmarks) else 3
-
-        def load_batch(batch, numbers):
-            cache.store_sources(site, batch)
-            return cache.grid_details(site, numbers)
-
-        total = len(rows)
-        for start in range(0, total, 256):
-            batch = rows[start : start + 256]
-            added = grid.view.populate(batch)
-            if added:
-                grid.apply_details(self.run(load_batch, batch, added))
-                for number in added:
-                    grid.filter_item(number)
-            done = start + len(batch)
-            self.step(
-                step,
-                f"Restored {done:,} of {total:,} {grid.kind.lower()}",
-                done * 100 // total,
-            )
 
     def finish(self):
         self.setValue(self.maximum())
@@ -593,7 +640,7 @@ class Window(QMainWindow):
     bookmarks_changed = Signal()
 
     def is_bookmarked(self, number):
-        return number in self.pages[0].view.numbers
+        return number in self.bookmark_ids
 
     def __init__(self):
         super().__init__()
@@ -665,6 +712,7 @@ class Window(QMainWindow):
         self.status_page = Status(self.activity)
         self.status_page.kind = "Status"
         self.tabs.addTab(self.status_page, "Status")
+        self.bookmark_ids = set()
         self.pages = []
         self.notifications = Notifications(self)
         for page in (
@@ -700,8 +748,7 @@ class Window(QMainWindow):
         self.preferences = Settings(self)
         view_menu.addAction("Settings", self.open_settings)
         self.host.currentTextChanged.connect(self.reset)
-        self.host.currentTextChanged.connect(self.pages[0].restore)
-        self.host.currentTextChanged.connect(self.notifications.restore)
+        self.host.currentTextChanged.connect(self.change_site)
         self.job = Job(panel, self.activity)
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
@@ -709,11 +756,11 @@ class Window(QMainWindow):
             self.pages[2].field.setCurrentIndex(
                 self.settings.value("searchMode", type=int)
             )
-        self.startup.step(2, "Reading bookmarks")
-        self.pages[0].restore()
-        self.startup.step(3, "Reading notifications")
-        self.notifications.restore()
-        self.startup.step(4, "Checking saved torrent tabs")
+        self.startup.step(2, "Reading bookmark IDs")
+        self.bookmark_ids = self.startup.run(
+            self.cache.site_bookmark_ids, urlsplit(self.site()).hostname
+        )
+        self.startup.step(3, "Checking saved torrent tabs")
         if self.settings.contains("tabOrder"):
             saved = self.settings.value("tabOrder", type=list)
             numbers = [int(kind) for kind in saved if kind.isdecimal()]
@@ -727,7 +774,7 @@ class Window(QMainWindow):
             ]
             for index, kind in enumerate(order):
                 self.startup.step(
-                    5,
+                    4,
                     f"Restoring tab {index + 1} of {len(order)}",
                     index * 100 // len(order),
                 )
@@ -816,6 +863,7 @@ class Window(QMainWindow):
         self.settings.setValue("theme", name)
 
     def reset(self):
+        self.bookmark_ids.clear()
         self.details.select(None)
         self.torrents.model.clear()
         self.tabs.blockSignals(True)
@@ -825,6 +873,13 @@ class Window(QMainWindow):
         self.tabs.blockSignals(False)
         for page in self.pages:
             page.reset()
+
+    def change_site(self):
+        self.bookmark_ids = self.cache.site_bookmark_ids(urlsplit(self.site()).hostname)
+        self.bookmarks_changed.emit()
+        tab = self.tabs.currentWidget()
+        if isinstance(tab, (Bookmarks, Notifications)):
+            tab.restore(scan=False)
 
     def update_connection(self):
         self.connection.setEnabled(
@@ -915,7 +970,7 @@ class Window(QMainWindow):
             and not tab.pages_job.isActive()
             and not tab.listing
         ):
-            tab.refresh()
+            tab.restore()
 
     def sign_in(self):
         self.reset()

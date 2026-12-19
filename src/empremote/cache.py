@@ -263,6 +263,21 @@ class Cache(QObject):
                 [account, link],
             )
 
+    def site_bookmark_ids(self, host):
+        with self.db.cursor() as db:
+            return {
+                number
+                for (number,) in db.execute(
+                    """
+                    SELECT b.id FROM bookmark_accounts a
+                    JOIN bookmarks b USING(account)
+                    JOIN torrents t USING(account,id)
+                    WHERE a.host=?
+                    """,
+                    [host],
+                ).fetchall()
+            }
+
     def bookmark_rows(self, host):
         with self.db.cursor() as db:
             rows = db.execute(

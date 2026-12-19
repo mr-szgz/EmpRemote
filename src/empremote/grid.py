@@ -137,6 +137,7 @@ class TorrentItem(QListWidgetItem):
 
 class Grid(QListWidget):
     cache_checked = Signal(list)
+    selecting_all = Signal()
 
     def __init__(self, window):
         super().__init__()
@@ -168,7 +169,12 @@ class Grid(QListWidget):
             QListWidget.MultiSelection if enabled else QListWidget.ExtendedSelection
         )
 
+    def selectAll(self):
+        self.selecting_all.emit()
+        super().selectAll()
+
     def invert_selection(self):
+        self.selecting_all.emit()
         visible = QItemSelection()
         model = self.model()
         start = 0
@@ -241,6 +247,9 @@ class Grid(QListWidget):
             dated = [item for item in items if item.uploaded is not None]
             dated.sort(key=lambda i: i.upload_time, reverse=reverse)
             items = dated + [item for item in items if item.uploaded is None]
+        self.order_items(items)
+
+    def order_items(self, items):
         for rank, item in enumerate(items):
             item.rank = rank
         self.sortItems()
@@ -430,8 +439,9 @@ class Browser(QWidget):
             self.render,
         )
 
-    def render(self, listing):
+    def render(self, listing, *, cached_details=None):
         self.reset()
+        self.cached_details = cached_details
         self.listing = listing
         self.show_rows(listing)
         if not listing.rows:
@@ -512,7 +522,14 @@ class TorrentGrid(Browser):
 
     def __init__(self, window):
         super().__init__(window)
+        self.cached_details = None
+        self.deferred = {}
+        self.remaining = deque()
+        self.cached_order = []
         self.view = Grid(window)
+        self.view.selecting_all.connect(self.finish_rows)
+        scroll = self.view.verticalScrollBar()
+        scroll.valueChanged.connect(self.scroll_rows)
         self.connect_view()
         self.layout_mode = QComboBox()
         self.layout_mode.addItems(["Grid", "Masonry"])
@@ -606,6 +623,7 @@ class TorrentGrid(Browser):
 
     def reset(self):
         self.listing = None
+        self.cached_details = None
         self.clear_grid()
 
     def stop_pending(self):
@@ -615,6 +633,9 @@ class TorrentGrid(Browser):
         self.index_numbers.clear()
 
     def clear_grid(self):
+        self.deferred.clear()
+        self.remaining.clear()
+        self.cached_order.clear()
         self.stop_pending()
         self.index_position = 0
         if self.index_job.isActive():
@@ -636,46 +657,131 @@ class TorrentGrid(Browser):
         self.add_rows(listing.rows)
 
     def add_rows(self, rows, *, prepend=False, offset=0, index_missing=True):
-        if self.window.startup:
-            self.window.startup.restore_rows(self, rows)
-            self.update_fetch_button()
-        else:
-            added = self.view.populate(rows, prepend=prepend, offset=offset)
-            self.update_fetch_button()
-            if not added:
-                return
-            self.window.cache.store_sources(self.window.site(), rows)
-            unreported = [
-                row.number
-                for row in rows
-                if row.snatched is None and row.grabbed is None
-            ]
-            if unreported:
-                for number, snatched, grabbed in self.window.cache.source_statuses(
-                    self.window.site(), unreported
-                ):
-                    item = self.view.numbers[number]
-                    item.setData(
-                        Qt.UserRole,
-                        replace(
-                            item.data(Qt.UserRole), snatched=snatched, grabbed=grabbed
-                        ),
-                    )
-            cached = self.window.cache.grid_details(self.window.site(), added)
-            self.apply_details(cached)
-            if index_missing:
-                self.queue_covers(added)
-                self.index_numbers.extend(
-                    n for n in added if n not in self.tags.indexed
+        added = self.view.populate(rows, prepend=prepend, offset=offset)
+        self.update_fetch_button()
+        if not added:
+            return
+        self.window.cache.store_sources(self.window.site(), rows)
+        unreported = [
+            row.number for row in rows if row.snatched is None and row.grabbed is None
+        ]
+        if unreported:
+            for number, snatched, grabbed in self.window.cache.source_statuses(
+                self.window.site(), unreported
+            ):
+                item = self.view.numbers[number]
+                item.setData(
+                    Qt.UserRole,
+                    replace(item.data(Qt.UserRole), snatched=snatched, grabbed=grabbed),
                 )
-            for number in added:
-                self.filter_item(number)
+        cached = self.window.cache.grid_details(self.window.site(), added)
+        self.apply_details(cached)
+        if index_missing:
+            self.queue_covers(added)
+            self.index_numbers.extend(n for n in added if n not in self.tags.indexed)
+        for number in added:
+            self.filter_item(number)
         if self.sort_order.currentIndex():
             self.sort_rows()
         if self.index_numbers and self.isVisible():
             self.index_timer.start()
 
+    def total_rows(self):
+        return len(self.deferred) if self.deferred else self.view.count()
+
+    def defer_rows(self, rows, *, covers=False):
+        for row in rows:
+            self.deferred.setdefault(row.number, row)
+        self.restore_covers = covers
+        self.tags.add_many(
+            (number, self.cached_details[number][0])
+            for number in self.deferred
+            if number in self.cached_details
+        )
+        self.order_deferred()
+
+    def order_deferred(self):
+        field, reverse = self.sort_order.currentData()
+        rows = list(self.deferred.values())
+        if field == "title":
+            rows.sort(key=lambda row: row.title.casefold(), reverse=reverse)
+        elif field == "size":
+            rows.sort(key=lambda row: row.size_mb, reverse=reverse)
+        elif field == "uploaded":
+
+            def uploaded(row):
+                if row.uploaded is not None:
+                    return row.uploaded
+                if row.number in self.cached_details:
+                    return self.cached_details[row.number][2]
+
+            dated = [row for row in rows if uploaded(row) is not None]
+            dated.sort(
+                key=lambda row: datetime.strptime(uploaded(row), "%b %d %Y, %H:%M"),
+                reverse=reverse,
+            )
+            rows = dated + [row for row in rows if uploaded(row) is None]
+        self.cached_order = [row.number for row in rows]
+        self.view.verticalScrollBar().setValue(0)
+        self.remaining = deque(row for row in rows if self.matches(row))
+        # Keep the visible rows contiguous even when a prior search loaded the tail.
+        selected = {self.item_id(item) for item in self.view.selectedItems()}
+        limit = 128
+        for position, row in enumerate(self.remaining, 1):
+            if row.number in selected:
+                limit = max(limit, position)
+            if row.number in self.view.numbers and position > limit:
+                self.view.numbers[row.number].setHidden(True)
+        self.append_rows(limit)
+
+    def scroll_rows(self, value):
+        bar = self.view.verticalScrollBar()
+        if value and self.remaining and value + bar.pageStep() >= bar.maximum():
+            self.append_rows()
+
+    def append_rows(self, limit=128):
+        batch = [
+            self.remaining.popleft() for _ in range(min(limit, len(self.remaining)))
+        ]
+        while self.remaining and self.remaining[0].number in self.view.numbers:
+            batch.append(self.remaining.popleft())
+        self.populate_cached(batch)
+
+    def populate_cached(self, batch):
+        added = self.view.populate(batch)
+        if added:
+            self.window.cache.store_sources(
+                self.window.site(), [self.deferred[n] for n in added]
+            )
+            for number in added:
+                if number in self.cached_details:
+                    _, cover, uploaded = self.cached_details[number]
+                    self.apply_cover(number, cover, uploaded)
+            if self.restore_covers:
+                self.queue_covers(added)
+            self.update_fetch_button()
+        for row in batch:
+            self.filter_item(row.number)
+        self.view.tracker_order = [
+            self.view.numbers[n] for n in self.deferred if n in self.view.numbers
+        ]
+        self.view.order_items(
+            self.view.numbers[n] for n in self.cached_order if n in self.view.numbers
+        )
+        self.prioritize_covers()
+
+    def finish_rows(self):
+        if self.deferred:
+            self.remaining.clear()
+            self.populate_cached(list(self.deferred.values()))
+            self.deferred.clear()
+            self.cached_order.clear()
+            self.cached_details = None
+
     def sort_rows(self):
+        if self.deferred:
+            self.order_deferred()
+            return
         self.view.sort_torrents(*self.sort_order.currentData())
         self.prioritize_covers()
 
@@ -713,7 +819,10 @@ class TorrentGrid(Browser):
     def filter_rows(self):
         for number in self.view.numbers:
             self.filter_item(number)
-        self.prioritize_covers()
+        if self.deferred:
+            self.order_deferred()
+        else:
+            self.prioritize_covers()
 
     def update_fetch_button(self):
         self.fetch_button.setEnabled(
@@ -780,6 +889,7 @@ class TorrentGrid(Browser):
             self.start_images()
 
     def fetch_images(self):
+        self.finish_rows()
         self.cover_queue.clear()
         self.awaiting_cache.clear()
         for i in range(self.view.count()):
@@ -855,7 +965,7 @@ class TorrentGrid(Browser):
                 action,
                 self.window.cache,
             ),
-            self.window.pages[0].scanned,
+            self.window.pages[0].apply_bookmark_change,
         )
 
     def save(self, *, open_after=False, choose_folder=False):
@@ -904,11 +1014,14 @@ class TorrentGrid(Browser):
     def apply_details(self, rows):
         self.tags.add_many((number, names) for number, names, cover, uploaded in rows)
         for number, names, cover, uploaded in rows:
-            item = self.view.numbers[number]
-            if item.uploaded is None:
-                item.uploaded = uploaded
-            if cover and not item.data(Qt.UserRole).cover and item.icon().isNull():
-                self.view.queue_cover(number, cover)
+            self.apply_cover(number, cover, uploaded)
+
+    def apply_cover(self, number, cover, uploaded):
+        item = self.view.numbers[number]
+        if item.uploaded is None:
+            item.uploaded = uploaded
+        if cover and not item.data(Qt.UserRole).cover and item.icon().isNull():
+            self.view.queue_cover(number, cover)
 
     def advance_index(self, result):
         data, cached = result
