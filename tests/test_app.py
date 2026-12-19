@@ -375,7 +375,11 @@ def test_activity_copy_and_follow(qtbot, monkeypatch):
     assert (overall.value(), overall.maximum()) == (5, 20)
     assert (current.value(), current.maximum()) == (3, 4)
     assert "Torrent 42" in current.text()
+    dock.clear_button.click()
+    assert dock.log.toPlainText() == ""
+    assert (overall.value(), current.value()) == (5, 3)
     dock.finish(1, cancelled=True)
+    assert "Cancelled" in dock.log.toPlainText()
     assert overall.isVisible() and current.isHidden()
     assert "Cancelled" in overall.text()
     dock.copy_button.click()

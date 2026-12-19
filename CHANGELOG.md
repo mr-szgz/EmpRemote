@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a Clear logs button to the Activity panel to clear displayed messages without interrupting running tasks.
+
 ## [0.15.0] - 2026-12-18
 
 ### Added
