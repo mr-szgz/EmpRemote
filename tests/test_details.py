@@ -3864,7 +3864,7 @@ def test_painted_poster_totals(window, qtbot, mode):
             painter = BadgePainter(tile)
             page.view.covers.paint(painter, option, index)
             painter.end()
-            assert labels == ([str(len(ids) + 1)] if ids else [])
+            assert labels == ([str(len(ids) + 1)] if ids else []) + [row.size]
 
     labels = []
     check([{102, 103}, {101, 103}, {101, 102}])
@@ -4012,3 +4012,67 @@ def test_paged_grid_large_snapshot(window, qtbot, monkeypatch, mode):
     qtbot.waitUntil(lambda: 0 in model.pages)
     assert model.rowCount() == 2 and model.index(0).data(Qt.UserRole).number == 30001
     assert not view.selectedItems() and set(model.pages) == {0}
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+@pytest.mark.parametrize("dimensions", [(100, 180), (200, 100)])
+def test_cover_badge_status(window, qtbot, mode, dimensions, monkeypatch):
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+
+    view = window.pages[2].view
+    window.tabs.setCurrentWidget(window.pages[2])
+    view.set_layout(mode)
+    rows = grid_listing(window, [901, 902]).rows
+    rows[0].size = "4.2 GB"
+    rows[0].grabbed = True
+    rows[1].size = ""
+    view.populate(rows)
+    window.bookmark_ids.add(901)
+    monkeypatch.setattr(view.covers.related, "count", lambda n: 2)
+    cover = QImage(*dimensions, QImage.Format_RGB32)
+    cover.fill(Qt.red)
+    for row in rows:
+        view.set_cover(row.number, str(row.number), cover.size(), cover)
+    view.doItemsLayout()
+
+    class Painter(QPainter):
+        def drawText(self, rect, flags, text):
+            labels[text] = rect
+            super().drawText(rect, flags, text)
+
+        def drawEllipse(self, center, x, y):
+            checks.append(center)
+            super().drawEllipse(center, x, y)
+
+    labels = {}
+    checks = []
+
+    def render(n):
+        labels.clear()
+        checks.clear()
+        item = view.numbers[n]
+        option = QStyleOptionViewItem()
+        option.state = QStyle.State_Selected
+        surface = QImage(view.visualItemRect(item).size(), QImage.Format_RGB32)
+        option.rect = surface.rect()
+        painter = Painter(surface)
+        view.covers.paint(painter, option, view.indexFromItem(item))
+        painter.end()
+        return surface
+
+    render(901)
+    assert not checks
+    window.cache.statuses_changed.emit(window.site(), {901: (True, True)})
+    window.pages[2].sort_order.setCurrentText("Title Z–A")
+    render(902)
+    assert list(labels) == ["3"] and not checks
+    window.pages[2].title_filter.setText("901")
+    surface = render(901)
+    assert labels["3"].bottom() < labels["4.2 GB"].top()
+    assert checks[0].x() - 10 > labels["3"].right()
+    assert surface.pixelColor(checks[0].x() + 25, checks[0].y()).name() == "#ffcf40"
+    assert surface.rect().adjusted(3, 3, -3, -3).contains(labels["4.2 GB"])
+    window.cache.statuses_changed.emit(window.site(), {901: (False, True)})
+    render(901)
+    assert not checks

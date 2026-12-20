@@ -85,6 +85,25 @@ class CoverDelegate(QStyledItemDelegate):
             return QSize(self.width, round(self.width * size.height() / size.width()))
         return QSize(self.width, self.width * 3 // 4)
 
+    @staticmethod
+    def badge(painter, bounds, text, bottom=False):
+        metrics = painter.fontMetrics()
+        badge = QRect(
+            0,
+            0,
+            max(metrics.height() + 4, metrics.horizontalAdvance(text) + 10),
+            metrics.height() + 4,
+        )
+        badge.moveLeft(bounds.left() + 5)
+        if bottom:
+            badge.moveBottom(bounds.bottom() - 5)
+        else:
+            badge.moveTop(bounds.top() + 5)
+        painter.setBrush(QColor("#183956"))
+        painter.setPen(QColor("white"))
+        painter.drawRoundedRect(badge, 6, 6)
+        painter.drawText(badge, Qt.AlignCenter, text)
+
     def paint(self, painter, option, index):
         rect = option.rect
         selected = option.state & QStyle.State_Selected
@@ -114,35 +133,55 @@ class CoverDelegate(QStyledItemDelegate):
             painter.save()
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.drawImage(target, icon)
-            matches = self.related.count(item.info.number)
-            if matches:
-                count = matches + 1
-                painter.setRenderHint(QPainter.Antialiasing)
-                font = painter.font()
-                font.setBold(True)
-                painter.setFont(font)
-                metrics = painter.fontMetrics()
-                badge = target.adjusted(5, 5, 0, 0)
-                badge.setHeight(metrics.height() + 4)
-                badge.setWidth(
-                    max(badge.height(), metrics.horizontalAdvance(str(count)) + 10)
-                )
-                painter.setBrush(QColor("#183956"))
-                painter.setPen(QColor("white"))
-                painter.drawRoundedRect(badge, 6, 6)
-                painter.drawText(badge, Qt.AlignCenter, str(count))
             painter.restore()
+        bounds = target if icon else rect.adjusted(3, 3, -3, -3)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        if icon:
+            matches = self.related.count(item.info.number)
+            metrics = painter.fontMetrics()
+            width = max(
+                metrics.horizontalAdvance(str(matches + 1)) + 72,
+                metrics.horizontalAdvance(item.info.size) + 20 if item.info.size else 0,
+            )
+            if bounds.width() < width:
+                bounds.setLeft(area.left())
+                bounds.setRight(area.right())
+            if bounds.height() < 2 * metrics.height() + 22:
+                bounds.setTop(area.top())
+                bounds.setBottom(area.bottom())
+            if matches:
+                self.badge(painter, bounds, str(matches + 1))
+            if item.info.size and item.info.size[0].isdigit():
+                self.badge(painter, bounds, item.info.size, bottom=True)
+        if item.info.snatched is True:
+            center = QPoint(bounds.right() - 40, bounds.top() + 16)
+            painter.setBrush(QColor("#08745c"))
+            painter.setPen(QPen(QColor("white"), 1))
+            painter.drawEllipse(center, 10, 10)
+            painter.setPen(
+                QPen(QColor("white"), 2.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            )
+            painter.drawPolyline(
+                QPolygon(
+                    [
+                        center + QPoint(-5, 0),
+                        center + QPoint(-1, 4),
+                        center + QPoint(5, -4),
+                    ]
+                )
+            )
         if self.is_bookmarked(item.info.number):
-            bounds = target if icon else rect
-            painter.save()
-            painter.setRenderHint(QPainter.Antialiasing)
             painter.translate(bounds.right() - 22, bounds.top() + 6)
             painter.setPen(
                 QPen(QColor("#302515"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
             )
             painter.setBrush(QColor("#ffcf40"))
             painter.drawPolygon(self.bookmark)
-            painter.restore()
+        painter.restore()
 
 
 SORT_KEYS = {

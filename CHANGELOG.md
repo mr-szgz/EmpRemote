@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-19
+
+### Added
+
+- Added a checkmark for snatched torrents beside the bookmark position in Grid and Masonry.
+- Added a bottom-left cover badge showing the reported torrent size when known.
+
 ## [0.42.0] - 2026-12-19
 
 ### Changed

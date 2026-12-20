@@ -95,6 +95,11 @@ class GridModel(QAbstractListModel):
                 return row
 
     def update_status(self, item):
+        if item.position >= 0:
+            item.view.viewport().update(item.view.visualItemRect(item))
+        self.sync_status(item)
+
+    def sync_status(self, item):
         page, offset = divmod(item.position, PAGE)
         if page in self.pages:
             row = self.pages[page][offset]
@@ -136,7 +141,7 @@ class GridModel(QAbstractListModel):
         if generation == self.generation and page in self.wanted:
             self.pages[page] = rows
             for item in self.tiles[page * PAGE : (page + 1) * PAGE]:
-                self.update_status(item)
+                self.sync_status(item)
             if len(self.pages) > RESIDENT:
                 self.pages.popitem(last=False)
             start = page * PAGE
