@@ -11,6 +11,8 @@ def test_sign_in_replaces_encrypted_session(tmp_path, monkeypatch):
     playwright = Mock()
     context = playwright.chromium.launch_persistent_context.return_value
     context.pages = [Mock(url=browser.SITE)]
+    driver = Mock()
+    monkeypatch.setattr(browser, "own_driver", driver)
     start = Mock(return_value=nullcontext(playwright))
     monkeypatch.setattr("playwright.sync_api.sync_playwright", start)
     cookie = {
@@ -35,6 +37,25 @@ def test_sign_in_replaces_encrypted_session(tmp_path, monkeypatch):
         assert second is not first
         assert second.cookies["session"] == "second-session"
     assert start.call_count == 2
+    assert driver.call_count == 2
+
+
+def test_sign_in_driver_lifetime():
+    import win32job
+    from playwright.sync_api import sync_playwright
+
+    from empremote.shutdown import browsers
+
+    def processes():
+        return win32job.QueryInformationJobObject(
+            browsers, win32job.JobObjectBasicProcessIdList
+        )
+
+    manager = sync_playwright()
+    with manager:
+        pid = browser.own_driver(manager)
+        assert pid in processes()
+    assert pid not in processes()
 
 
 def test_stop_during_request_spacing(monkeypatch):

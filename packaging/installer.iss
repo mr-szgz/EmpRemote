@@ -53,6 +53,15 @@ Type: filesandordirs; Name: "{app}\runtime"
 var
   BootstrapExitCode: Integer;
 
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Observer: String;
+begin
+  Observer := ExpandConstant('{param:EmpRemoteWindow}');
+  if Observer <> '' then
+    PostMessage(StrToInt(Observer), $8001, WizardForm.Handle, 0);
+end;
+
 procedure InstallPackages;
 begin
   WizardForm.StatusLabel.Caption := 'Installing Python packages...';

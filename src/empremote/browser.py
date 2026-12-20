@@ -8,6 +8,7 @@ from requests.cookies import RequestsCookieJar, create_cookie
 
 from . import APP, NO_PROFILE
 from .jobs import stop_requested
+from .shutdown import own_driver
 
 if not NO_PROFILE:
     PROFILE = user_data_path(APP, appauthor=False) / "Chrome"
@@ -74,7 +75,9 @@ def login(site, *, report):
     from playwright.sync_api import sync_playwright
 
     report("Waiting for sign-in in Chrome")
-    with sync_playwright() as playwright:
+    manager = sync_playwright()
+    with manager as playwright:
+        own_driver(manager)
         context = playwright.chromium.launch_persistent_context(
             PROFILE, channel="chrome", headless=False
         )

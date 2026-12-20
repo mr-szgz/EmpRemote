@@ -1,5 +1,4 @@
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import partial
@@ -55,6 +54,7 @@ from .grid_records import PackedRows
 from .jobs import Job, QueueJob
 from .related import Related
 from .settings import SessionSettings, Settings
+from .shutdown import CachePool, Shutdown, start_monitor
 from .status import Status
 from .storage import DEFAULT_STORAGE
 from .tags import TagsDock
@@ -889,6 +889,9 @@ class StartupProgress(QProgressDialog):
 
 
 class Window(QMainWindow):
+    shutdown = None
+    deciding = False
+    monitor = None
     bookmarks_changed = Signal()
     detail_cover_loaded = Signal(int, object)
 
@@ -922,7 +925,7 @@ class Window(QMainWindow):
         view_menu.addAction(self.activity.toggleViewAction())
         self.activity.write(f"EmpRemote {version('empremote')} started")
         self.cover_cache = CoverCache(self)
-        self.cache_pool = ThreadPoolExecutor(max_workers=1)
+        self.cache_pool = CachePool()
         self.destroyed.connect(partial(self.cache_pool.shutdown, wait=False))
         self.startup = StartupProgress(self)
         self.startup.step(1, "Opening DuckDB cache")
@@ -1088,17 +1091,30 @@ class Window(QMainWindow):
             QApplication.quit()
 
     def closeEvent(self, event):
-        if not self.preferences.can_close():
+        if self.shutdown is None and not self.request_shutdown():
             event.ignore()
             return
-        for job, task in tuple(self.activity.active.items()):
-            if task.paused and not task.ending:
-                job.cancel_sequence()
-        self.torrents.model.clear()
+        super().closeEvent(event)
+
+    def request_shutdown(self, installer=None):
+        if self.deciding or self.shutdown is not None:
+            return False
+        self.deciding = True
+        allowed = self.preferences.can_close()
+        self.deciding = False
+        if not allowed:
+            return False
+        self.shutdown = Shutdown(self, installer, self.monitor)
         self.tray.hide()
-        if NO_PROFILE:
-            super().closeEvent(event)
-            return
+        self.shutdown.stop()
+        self.torrents.model.clear()
+        if not NO_PROFILE:
+            self.save_settings()
+        if self.monitor is not None:
+            QApplication.exit()
+        return True
+
+    def save_settings(self):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("layout", self.saveState())
         self.settings.setValue("searchMode", self.pages[2].field.currentIndex())
@@ -1119,7 +1135,6 @@ class Window(QMainWindow):
         )
         self.settings.setValue("site", self.host.currentText().strip().rstrip("/"))
         self.settings.sync()
-        super().closeEvent(event)
 
     def theme(self, name, theme):
         qt_themes.set_theme(theme)
@@ -1204,7 +1219,7 @@ class Window(QMainWindow):
         return tab
 
     def close_tab(self, tab):
-        if tab is self.preferences and not tab.can_close():
+        if tab is self.preferences and (tab.busy() or not tab.can_close()):
             return
         self.tabs.removeTab(self.tabs.indexOf(tab))
         if isinstance(tab, TorrentGrid):
@@ -1333,6 +1348,7 @@ def main():
     icon = distribution("empremote").locate_file("empremote/EmpRemote.ico")
     app.setWindowIcon(QIcon(str(icon)))
     window = Window()
+    window.monitor = start_monitor
 
     def restore():
         server.nextPendingConnection().deleteLater()
@@ -1342,7 +1358,17 @@ def main():
         server.newConnection.connect(restore)
     window.show()
     result = app.exec()
+    window.monitor = None
+    if window.shutdown is not None:
+        window.shutdown.drain()
     if not NO_PROFILE:
         server.close()
         lock.unlock()
+    if sys.platform != "win32" and window.shutdown and window.shutdown.installer:
+        import os
+
+        os.execv(
+            sys._base_executable,
+            [sys._base_executable, "-I", str(window.shutdown.installer)],
+        )
     sys.exit(result)

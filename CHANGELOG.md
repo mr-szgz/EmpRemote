@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-20
+
+### Added
+
+- Showed pending jobs and individual wait times when quitting from the window, tray or updater. Added a confirmed Force Quit action that stays available when the app stops responding.
+
+### Fixed
+
+- Stopped queued work and released the database before exit.
+- Prevented canceled updates from starting on a later quit. Kept progress visible until the Windows installer opened.
+
 ## [0.46.0] - 2026-12-19
 
 ### Changed

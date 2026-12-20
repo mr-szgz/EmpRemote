@@ -349,8 +349,6 @@ class Settings(QWidget):
         )
 
     def can_close(self):
-        if self.busy():
-            return False
         if not self.dirty():
             return True
         choice = QMessageBox.question(

@@ -1591,3 +1591,63 @@ def test_individual_grid_preferences(qtbot, monkeypatch, tmp_path):
         w.close_tab(tab)
         assert not open_group(w, *choices[i]).title_filter.text()
     w.close()
+
+
+def test_install_veto_leaves_no_installer(tray_window, monkeypatch, tmp_path):
+    window = tray_window
+    monitor = Mock()
+    window.monitor = monitor
+    monkeypatch.setattr(QApplication, "exit", Mock())
+    monkeypatch.setattr(
+        window.preferences, "can_close", Mock(side_effect=[False, True])
+    )
+    assert not window.request_shutdown(tmp_path / "setup.exe")
+    monitor.assert_not_called()
+    assert window.shutdown is None and window.isVisible()
+    assert window.close()
+    assert not window.request_shutdown(tmp_path / "setup.exe")
+    monitor.assert_called_once_with(None)
+    QApplication.exit.assert_called_once()
+
+
+def test_shutdown_wakes_paused_and_cancels_queued(tray_window):
+    from threading import Event
+
+    window = tray_window
+    started = Event()
+    resume = Event()
+
+    def waiting(report):
+        started.set()
+        assert resume.wait(10)
+        assert running.ready.wait(2)
+
+    running = app.Job(window, window.activity)
+    running.start("Download images", waiting, None)
+    assert started.wait(2)
+    running.set_paused(True)
+    queued = app.Job(window, window.activity)
+    operation = Mock()
+    queued.start("Queued request", operation, None)
+    assert window.close()
+    assert running.cancelled and running.ready.is_set()
+    assert queued.future.cancelled()
+    assert "Download images" in window.shutdown.pending().values()
+    resume.set()
+    running.future.result(timeout=3)
+    operation.assert_not_called()
+
+
+def test_shutdown_wait_times_are_independent(tray_window, monkeypatch):
+    from empremote import shutdown
+
+    clock = Mock(return_value=1000)
+    monkeypatch.setattr(shutdown, "ticks", clock)
+    observer = shutdown.Shutdown(tray_window, None, Mock())
+    observer.report("Stopping", {"a": "Indexing"})
+    clock.return_value = 3000
+    observer.report("Waiting", {"a": "Indexing", "b": "Downloading"})
+    assert observer.started == {"a": 1000, "b": 3000}
+    clock.return_value = 4500
+    observer.report("Waiting", {"b": "Downloading"})
+    assert observer.started == {"b": 3000}

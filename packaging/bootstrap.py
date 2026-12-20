@@ -58,10 +58,20 @@ if args.run:
     launcher = python.with_name("pythonw.exe") if os.name == "nt" else python
     command = [launcher, "-I", "-m", "empremote"]
 
-    subprocess.run(
-        command,
-        check=True,
-        env={**os.environ, "EMPREMOTE_LAUNCHER_PID": str(os.getpid())},
-    )
+    if os.name == "nt":
+        import _winapi
+
+        # Give the observer a stable handle to this launcher, never a reusable PID.
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | 1, True, os.getpid())
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [handle]}
+        subprocess.run(
+            command,
+            check=True,
+            startupinfo=startup,
+            env={**os.environ, "EMPREMOTE_LAUNCHER_HANDLE": str(handle)},
+        )
+    else:
+        subprocess.run(command, check=True)
 else:
     install(args.venv, python)

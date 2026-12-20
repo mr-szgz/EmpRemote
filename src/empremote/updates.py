@@ -2,8 +2,6 @@
 
 import hashlib
 import json
-import os
-import subprocess
 import sys
 import tempfile
 from functools import partial
@@ -86,44 +84,6 @@ def download_release(assets, *, report):
         return partial.rename(target)
 
 
-def install_after_exit(path):
-    if sys.platform != "win32":
-        os.execv(sys._base_executable, [sys._base_executable, "-I", str(path)])
-    import _winapi
-
-    # The private runtime must be unlocked before Inno replaces its files.
-    pids = [os.getpid()]
-    if "EMPREMOTE_LAUNCHER_PID" in os.environ:
-        pids.append(int(os.environ["EMPREMOTE_LAUNCHER_PID"]))
-    handles = [_winapi.OpenProcess(_winapi.SYNCHRONIZE, True, pid) for pid in pids]
-    startup = subprocess.STARTUPINFO()
-    startup.lpAttributeList = {"handle_list": handles}
-    command = f"""
-    $ErrorActionPreference = 'Stop'
-    foreach ($handle in @({", ".join(map(str, handles))})) {{
-        $wait = [System.Threading.EventWaitHandle]::new($false, 'AutoReset')
-        $wait.SafeWaitHandle = [Microsoft.Win32.SafeHandles.SafeWaitHandle]::new([IntPtr]$handle, $true)
-        $wait.WaitOne() | Out-Null
-        $wait.Dispose()
-    }}
-    Start-Process -FilePath $env:EMPREMOTE_SETUP
-    """
-    powershell = (
-        Path(os.environ["SystemRoot"])
-        / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    )
-    process = subprocess.Popen(
-        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
-        startupinfo=startup,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-        cwd=path.parent,
-        env={**os.environ, "EMPREMOTE_SETUP": str(path)},
-    )
-    for handle in handles:
-        _winapi.CloseHandle(handle)
-    return process
-
-
 class UpdateDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
@@ -202,11 +162,8 @@ class UpdateDialog(QDialog):
         self.parentWidget().activity.write(f"[Updater] {self.status.text()}")
 
     def start_install(self):
-        self.parentWidget().activity.write("Starting installer after exit")
-        self.parentWidget().settings.sync()
-        install_after_exit(self.installer)
-        self.accept()
-        self.parentWidget().close()
+        if self.parentWidget().request_shutdown(self.installer):
+            self.accept()
 
     def done(self, result):
         if not self.job.isActive():
