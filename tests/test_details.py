@@ -3363,7 +3363,7 @@ def poster_bytes(width, quality, reverse=False):
     return bytes(buffer.data())
 
 
-def test_poster_backfill(tmp_path, monkeypatch):
+def test_poster_index_on_reopen(tmp_path, monkeypatch):
     from empremote import related
     from empremote.models import NO_ARTWORK
 
@@ -3381,8 +3381,6 @@ def test_poster_backfill(tmp_path, monkeypatch):
     cache.store_thumbnail(SITE + "/c", poster_bytes(400, 90, True))
     cache.store_thumbnail(SITE + NO_ARTWORK, poster_bytes(400, 95))
     cache.store_thumbnail(SITE + "/gallery", poster_bytes(400, 95))
-    cache.db.execute("DROP TABLE poster_urls")
-    cache.db.execute("DROP TABLE poster_hashes")
     cache.db.close()
     cache = app.Cache(path)
     records = related.read_posters(cache, SITE, list(related.poster_ids(cache, SITE)))
@@ -3508,46 +3506,24 @@ def test_related_navigation(window, qtbot, monkeypatch, mode):
     assert not group()
 
 
-def test_typed_details_upgrade(tmp_path):
-    import json
-
-    import duckdb
-
+def test_typed_details_reopen(tmp_path):
     from empremote.models import NO_ARTWORK
 
-    path = tmp_path / "old.duckdb"
-    with duckdb.connect(str(path)) as db:
-        db.execute("""CREATE TABLE details(site VARCHAR,id BIGINT,payload VARCHAR,
-                   fetched TIMESTAMP, PRIMARY KEY(site,id))""")
-        db.execute("CREATE TABLE torrent_files(source VARCHAR PRIMARY KEY,data BLOB)")
-        db.execute(
-            "INSERT INTO torrent_files VALUES (?,?)", [key(SITE + "/a"), torrent_file()]
-        )
-        db.executemany(
-            "INSERT INTO details VALUES (?,?,?,now())",
-            [
-                (
-                    SITE,
-                    1,
-                    json.dumps(
-                        {
-                            "properties": {
-                                "Tags": ["z", "a", "z", ""],
-                                "Uploaded": "Yesterday",
-                            },
-                            "cover": NO_ARTWORK,
-                        }
-                    ),
-                ),
-                (SITE, 2, json.dumps({"properties": {"Tags": []}, "cover": ""})),
-                (SITE, 3, "{}"),
-                (
-                    "https://other.invalid",
-                    1,
-                    json.dumps({"properties": {"Tags": ["other"]}}),
-                ),
-            ],
-        )
+    path = tmp_path / "details.duckdb"
+    cache = app.Cache(path)
+    cache.store_torrent_by_key(key(SITE + "/a"), torrent_file())
+    cache.store_details(
+        SITE,
+        1,
+        {
+            "properties": {"Tags": ["z", "a", "z", ""], "Uploaded": "Yesterday"},
+            "cover": NO_ARTWORK,
+        },
+    )
+    cache.store_details(SITE, 2, {"properties": {"Tags": []}, "cover": ""})
+    cache.store_details(SITE, 3, {})
+    cache.store_details("https://other.invalid", 1, {"properties": {"Tags": ["other"]}})
+    cache.db.close()
 
     def compare(cache):
         expected = cache.db.execute(
@@ -3655,16 +3631,16 @@ def test_torrent_storage_and_offline_migration(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
     path = tmp_path / "mixed.duckdb"
     blob = torrent_file()
-    legacy = key(SITE + "/get/0")
-    with duckdb.connect(str(path)) as db:
-        db.execute("CREATE TABLE torrent_files(source VARCHAR PRIMARY KEY,data BLOB)")
-        db.execute("INSERT INTO torrent_files VALUES (?,?)", [legacy, blob])
+    automatic = key(SITE + "/get/0")
+    cache = app.Cache(path, torrent_storage="auto")
+    cache.store_torrent_by_key(automatic, blob)
+    cache.db.close()
     cache = app.Cache(path)
     assert cache.torrent_storage == "zstd-1"
     assert cache.migration_needed()
-    assert cache.torrent_by_key(legacy) == blob
+    assert cache.torrent_by_key(automatic) == blob
     rows = []
-    contents = {legacy: blob}
+    contents = {automatic: blob}
     for n, mode in enumerate(STORAGE, 1):
         entry = lt.bdecode(blob)
         entry[b"metadata"][b"title"] = f"Demo {n}".encode()
@@ -3740,8 +3716,8 @@ def test_torrent_storage_and_offline_migration(tmp_path, monkeypatch):
         verify(tmp_path / mode)
     cache.torrent_storage = "files"
     cache.migrate_torrents(report=Mock())
-    cache.discard_torrent(legacy)
-    assert not cache.torrent_path(legacy).exists()
+    cache.discard_torrent(automatic)
+    assert not cache.torrent_path(automatic).exists()
     cache.clear("torrent_files", report=Mock())
     assert not list(cache.torrent_folder.iterdir())
     assert not cache.migration_needed()

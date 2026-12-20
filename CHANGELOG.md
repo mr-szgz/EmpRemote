@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-19
+
+### Changed
+
+- EmpRemote starts with a fresh version 3 cache. Previous databases stay on disk and are ignored. Cached listings and images will repopulate as you browse.
+
+### Removed
+
+- Removed legacy database review, import, compaction and removal from Settings. Active database compaction, installer cleanup and torrent storage conversion remain available.
+
 ## [0.39.0] - 2026-12-19
 
 ### Added

@@ -181,7 +181,7 @@ wheels = [
 
 [[package]]
 name = "empremote"
-version = "0.39.0"
+version = "0.40.0"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

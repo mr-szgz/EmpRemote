@@ -25,10 +25,6 @@ class Disk:
         return self.size - self.free
 
 
-def legacy_path(cache):
-    return cache.path.with_name("empremote.duckdb")
-
-
 def disk(db, path):
     free = db.execute("""
         SELECT free_blocks * block_size FROM pragma_database_size()
@@ -61,13 +57,8 @@ def installers(root):
 def inspect_disk(cache):
     with cache.cursor() as db:
         active = disk(db, cache.path)
-    path = legacy_path(cache)
-    legacy = None
-    if path.is_file() and path != cache.path and not path.is_symlink():
-        with duckdb.connect(str(path), read_only=True) as db:
-            legacy = disk(db, path)
     files = list(installers(cache.path.parent))
-    return active, legacy, len(files), sum(p.stat().st_size for p in files)
+    return active, len(files), sum(p.stat().st_size for p in files)
 
 
 def remove_installers(cache, *, report):
@@ -128,12 +119,9 @@ def rebuild(path, report):
         assert verified
         if verified and target.stat().st_size < before:
             target.replace(path)
-    return before, path.stat().st_size
 
 
-def compact(cache, legacy, *, report):
-    if legacy:
-        return rebuild(legacy_path(cache), report)
+def compact(cache, *, report):
     report("Waiting for cache operations")
     with cache.exclusive():
         before = cache.path.stat().st_size

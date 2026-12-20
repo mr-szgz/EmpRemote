@@ -16,7 +16,7 @@ from .models import NO_ARTWORK, Torrent
 from .storage import DEFAULT_STORAGE, decode, encode
 
 # Bump when the table layout or serialized payloads change incompatibly.
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 3
 DEFAULT_MEMORY_GIB = 4
 DEFAULT_LINKED_KB = 10
 
@@ -43,7 +43,7 @@ def listing_key(source, item):
 CACHES = {
     "thumbnails": ("Images", "octet_length(data)"),
     "torrent_sources": ("Torrent listings", "octet_length(encode(payload))"),
-    "torrent_files": ("Torrent files", "coalesce(stored_size,octet_length(data))"),
+    "torrent_files": ("Torrent files", "stored_size"),
     "torrents": ("Torrent records", "octet_length(encode(to_json(torrents)))"),
     "bookmarks": ("Bookmarks", "octet_length(encode(to_json(bookmarks)))"),
     "notifications": ("Notifications", "octet_length(encode(to_json(notifications)))"),
@@ -126,20 +126,23 @@ class Cache(QObject):
             CREATE TABLE IF NOT EXISTS details (
                 site VARCHAR,id BIGINT,payload VARCHAR,fetched TIMESTAMP,PRIMARY KEY(site,id)
             );
-            CREATE TABLE IF NOT EXISTS thumbnails (source VARCHAR PRIMARY KEY, data BLOB);
-            ALTER TABLE thumbnails ADD COLUMN IF NOT EXISTS original_size BIGINT;
+            CREATE TABLE IF NOT EXISTS thumbnails (
+                source VARCHAR PRIMARY KEY, data BLOB, original_size BIGINT
+            );
             CREATE TABLE IF NOT EXISTS poster_hashes (source VARCHAR PRIMARY KEY, fingerprint BLOB);
-            CREATE TABLE IF NOT EXISTS torrent_files (source VARCHAR PRIMARY KEY, data BLOB);
+            CREATE TABLE IF NOT EXISTS torrent_files (
+                source VARCHAR PRIMARY KEY, data BLOB, digest BLOB, storage VARCHAR,
+                encoded BLOB USING COMPRESSION uncompressed, stored_size BIGINT
+            );
             CREATE TABLE IF NOT EXISTS torrents (
                 account VARCHAR, id BIGINT, title VARCHAR, size VARCHAR,
                 seeds VARCHAR, peers VARCHAR, uploaded VARCHAR, PRIMARY KEY(account,id)
             );
             CREATE TABLE IF NOT EXISTS bookmarks (
                 account VARCHAR, page INTEGER, position INTEGER, id BIGINT,
-                cover VARCHAR, download VARCHAR, PRIMARY KEY(account,id)
+                cover VARCHAR, download VARCHAR, snatched BOOLEAN, grabbed BOOLEAN,
+                PRIMARY KEY(account,id)
             );
-            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS snatched BOOLEAN;
-            ALTER TABLE bookmarks ADD COLUMN IF NOT EXISTS grabbed BOOLEAN;
             CREATE TABLE IF NOT EXISTS bookmark_accounts (
                 host VARCHAR PRIMARY KEY, account VARCHAR
             );
@@ -154,37 +157,14 @@ class Cache(QObject):
             CREATE TABLE IF NOT EXISTS torrent_sources (
                 site VARCHAR, id BIGINT, source VARCHAR, payload VARCHAR, PRIMARY KEY(site,id)
             );
+            CREATE TABLE IF NOT EXISTS detail_metadata (
+                site VARCHAR, id BIGINT, tags VARCHAR[], cover VARCHAR, uploaded VARCHAR,
+                listing_key BLOB, file_digest BLOB, PRIMARY KEY(site,id)
+            );
+            CREATE TABLE IF NOT EXISTS poster_urls (
+                site VARCHAR, id BIGINT, url VARCHAR, PRIMARY KEY(site,id)
+            );
         """)
-        tables = self.db.execute("SHOW TABLES").fetchall()
-        if "digest" not in self.db.table("torrent_files").columns:
-            self.db.execute("ALTER TABLE torrent_files ADD COLUMN digest BLOB")
-        if "storage" not in self.db.table("torrent_files").columns:
-            self.db.execute("""
-                ALTER TABLE torrent_files ADD COLUMN storage VARCHAR DEFAULT 'auto';
-                ALTER TABLE torrent_files ADD COLUMN encoded BLOB USING COMPRESSION uncompressed;
-                ALTER TABLE torrent_files ADD COLUMN stored_size BIGINT;
-            """)
-        if ("detail_metadata",) not in tables:
-            self.db.execute("""
-                CREATE TABLE detail_metadata (
-                    site VARCHAR, id BIGINT, tags VARCHAR[], cover VARCHAR, uploaded VARCHAR,
-                    listing_key BLOB, file_digest BLOB, PRIMARY KEY(site,id)
-                );
-                INSERT INTO detail_metadata (site,id,tags,cover,uploaded)
-                SELECT site,id,json_extract(payload,'$.properties.Tags')::VARCHAR[],
-                       json_extract_string(payload,'$.cover'),
-                       json_extract_string(payload,'$.properties.Uploaded')
-                FROM details;
-            """)
-        if ("poster_urls",) not in tables:
-            self.db.execute("""
-                CREATE TABLE poster_urls (
-                    site VARCHAR, id BIGINT, url VARCHAR, PRIMARY KEY(site,id)
-                );
-                INSERT INTO poster_urls
-                SELECT site,id,json_extract_string(payload,'$.cover') FROM torrent_sources
-                WHERE json_extract_string(payload,'$.cover') <> '';
-            """)
 
     def set_memory_limit(self, gib):
         with self.cursor() as db, self.write_lock:
@@ -358,19 +338,14 @@ class Cache(QObject):
     def torrent_by_key(self, source):
         with self.cursor() as db, self.torrent_lock:
             row = db.execute(
-                "SELECT storage, coalesce(encoded,data), digest FROM torrent_files WHERE source=?",
+                "SELECT storage, coalesce(encoded,data) FROM torrent_files WHERE source=?",
                 [source],
             ).fetchone()
             if row is None:
                 return
-            mode, data, digest = row
+            mode, data = row
             if mode == "files":
                 return self.torrent_path(source).read_bytes()
-            if digest is None:
-                db.execute(
-                    "UPDATE torrent_files SET digest=? WHERE source=?",
-                    [sha256(data).digest(), source],
-                )
         return decode(mode, data)
 
     def write_torrent(self, db, source, data, mode):

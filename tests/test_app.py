@@ -1190,7 +1190,8 @@ def test_restart_with_cached_bookmarks(qtbot, monkeypatch, tmp_path):
         ],
     )
     cache.db.execute("""
-        DROP TABLE detail_metadata;
+        INSERT INTO detail_metadata (site,id,tags)
+        SELECT 'https://test.invalid',id,['saved'] FROM bookmarks;
         INSERT INTO details SELECT 'https://test.invalid',id,
             '{"properties":{"Tags":["saved"]},"cover":null}',now()-INTERVAL '1 year' FROM bookmarks;
     """)
