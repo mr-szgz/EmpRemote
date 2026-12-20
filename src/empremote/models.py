@@ -24,10 +24,14 @@ class Torrent:
 
     @cached_property
     def size_mb(self):
-        amount, unit = re.fullmatch(r"([\d,.]+)\s*(\w+)", self.size).groups()
-        base = 1024 if "i" in unit else 1000
-        exponent = ("B", "KB", "MB", "GB", "TB").index(unit.replace("i", ""))
-        return float(amount.replace(",", "")) * base**exponent / 1_000_000
+        return size_in_mb(self.size)
+
+
+def size_in_mb(size):
+    amount, unit = re.fullmatch(r"([\d,.]+)\s*(\w+)", size).groups()
+    base = 1024 if "i" in unit else 1000
+    exponent = ("B", "KB", "MB", "GB", "TB").index(unit.replace("i", ""))
+    return float(amount.replace(",", "")) * base**exponent / 1_000_000
 
 
 @dataclass

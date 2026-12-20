@@ -149,7 +149,7 @@ def test_grid(qtbot, monkeypatch, tmp_path):
         replace(data, rows=[replace(data.rows[0], grabbed=False), data.rows[1]])
     )
     assert page.title_filter.text() == "Example"
-    assert not page.view.numbers[123].data(Qt.UserRole).grabbed
+    assert not page.view.numbers[123].info.grabbed
     page.title_filter.clear()
     assert not page.view.numbers[124].isHidden()
     page.view.selectAll()
@@ -356,7 +356,7 @@ def test_top10(qtbot, monkeypatch, tmp_path):
     assert page.collection.count() == 2
     assert page.collection.currentText() == "day"
     assert list(page.view.numbers) == list(range(105, 5, -1))
-    row = page.view.item(0).data(Qt.UserRole)
+    row = page.view.item(0).info.unpack()
     assert (row.title, row.size, row.seeds, row.peers) == (
         "Torrent 105",
         "2 GiB",
@@ -1220,11 +1220,11 @@ def test_restart_with_cached_bookmarks(qtbot, monkeypatch, tmp_path):
     assert not window.cache.source_ids(SITE, [1, 3000])
     window.show()
     window.tabs.setCurrentWidget(page)
-    qtbot.waitUntil(lambda: page.view.count() == 128)
+    qtbot.waitUntil(lambda: page.view.model().rowCount() == 3000)
     assert page.count_label.text() == "3,000 bookmarks"
-    assert list(page.view.numbers) == list(range(1, 129))
+    assert list(page.view.numbers) == list(range(1, 3001))
     assert len(page.tags.index["saved"]) == 3000
-    assert window.cache.source_ids(SITE, [1, 128, 3000]) == {1, 128}
+    assert window.cache.source_ids(SITE, [1, 128, 3000]) == {1, 128, 3000}
     assert page.index_numbers == []
     qtbot.waitUntil(lambda: not page.index_timer.isActive())
     assert not page.index_job.isActive()
@@ -1285,28 +1285,28 @@ def test_lazy_notifications(qtbot, monkeypatch, tmp_path, active):
     if active == "Status":
         notifications.assert_not_called()
         window.tabs.setCurrentWidget(page)
-    qtbot.waitUntil(lambda: page.view.count() == 128)
+    qtbot.waitUntil(lambda: page.view.model().rowCount() == 7500)
     assert page.count_label.text() == "7,500 torrents"
     assert page.collection.count() == 3
     bar = page.view.verticalScrollBar()
     qtbot.waitUntil(lambda: bar.maximum() > 0)
     bar.setValue(bar.maximum())
-    qtbot.waitUntil(lambda: page.view.count() == 256)
+    qtbot.waitUntil(lambda: 7499 // 64 in page.view.model().pages)
     page.title_filter.setText("Notice 7500")
     assert not page.view.numbers[7500].isHidden()
-    assert page.view.count() < 300
+    assert page.view.model().rowCount() == 1
     page.title_filter.clear()
-    assert page.view.numbers[7500].isHidden()
+    assert not page.view.numbers[7500].isHidden()
     assert not page.view.numbers[256].isHidden()
     bar.setValue(bar.maximum())
-    qtbot.waitUntil(lambda: 384 in page.view.numbers)
-    assert page.view.numbers[7500].isHidden()
+    qtbot.waitUntil(lambda: 7500 in page.view.visible_numbers())
+    assert not page.view.numbers[7500].isHidden()
     page.collection.setCurrentText("Second")
     assert page.count_label.text() == "500 torrents"
-    assert page.view.count() == 128
+    assert page.view.count() == 500
     page.sort_order.setCurrentText("Title Z–A")
     assert page.item_id(page.view.item(0)) == 7500
-    assert page.view.numbers[7001].isHidden()
+    assert not page.view.numbers[7001].isHidden()
     page.view.numbers[7500].setSelected(True)
     page.sort_order.setCurrentText("Tracker order")
     assert not page.view.numbers[7500].isHidden()
@@ -1315,13 +1315,13 @@ def test_lazy_notifications(qtbot, monkeypatch, tmp_path, active):
     page.sort_order.setCurrentText("Title Z–A")
     page.open_collection()
     group = window.tabs.currentWidget()
-    assert group.view.count() == 128
+    assert group.view.count() == 500
     assert group.count_label.text() == "500 torrents"
     page.cleared({"/clear/7500"})
     assert group.count_label.text() == "499 torrents"
     assert page.collection.currentText() == "Second"
     assert page.count_label.text() == "499 torrents"
-    assert page.view.count() == 128
+    assert page.view.count() == 499
     assert page.item_id(page.view.item(0)) == 7499
     group.view.selectAll()
     assert len(group.selected()) == 499

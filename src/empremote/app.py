@@ -5,6 +5,7 @@ from dataclasses import replace
 from functools import partial
 from hashlib import sha256
 from importlib.metadata import distribution, version
+from itertools import batched
 from urllib.parse import urljoin, urlsplit
 
 import qt_themes
@@ -50,6 +51,7 @@ from .browser import SITE, login
 from .cache import DEFAULT_LINKED_KB, DEFAULT_MEMORY_GIB, Cache, cache_path
 from .covers import CoverCache
 from .grid import Browser, TorrentGrid, button
+from .grid_records import PackedRows
 from .jobs import Job
 from .related import Related
 from .settings import SessionSettings, Settings
@@ -89,8 +91,10 @@ class Collage(TorrentGrid):
         self.update_count()
 
     def show_rows(self, listing):
+        self.listing = replace(listing, rows=PackedRows.pack(listing.rows))
+        listing = self.listing
         if self.cached_details is not None:
-            self.defer_rows(listing.rows)
+            self.cached_rows(listing.rows)
         else:
             self.add_rows(listing.rows, index_missing=False)
         self.update_count()
@@ -106,7 +110,6 @@ class Collage(TorrentGrid):
         )
 
     def index_missing(self):
-        self.finish_rows()
         self.index_numbers = [
             n for n in self.view.numbers if n not in self.tags.indexed
         ]
@@ -176,6 +179,9 @@ class Collages(Collage):
             self.select_collection(index)
 
     def show_rows(self, listing):
+        self.listing = replace(
+            listing, rows=[(name, PackedRows.pack(rows)) for name, rows in listing.rows]
+        )
         if self.paginated:
             self.update_navigation(listing)
         self.collection.addItems([title for title, _ in listing.rows])
@@ -190,10 +196,16 @@ class Collages(Collage):
         rows = (
             self.listing.rows[index - 1][1]
             if index
-            else [row for _, torrents in self.listing.rows for row in torrents]
+            else PackedRows(
+                [
+                    entry
+                    for _, torrents in self.listing.rows
+                    for entry in torrents.entries
+                ]
+            )
         )
         if self.cached_details is not None:
-            self.defer_rows(rows)
+            self.cached_rows(rows)
         else:
             self.add_rows(rows, index_missing=False)
         self.update_count()
@@ -267,6 +279,9 @@ class Top10(RankingGroup):
 
     def render(self, listing, *, cached_details=None):
         self.reset()
+        listing = replace(
+            listing, rows=[(name, PackedRows.pack(rows)) for name, rows in listing.rows]
+        )
         self.catalog = listing
         self.rankings = {name: (10, rows) for name, rows in listing.rows}
         self.collection.blockSignals(True)
@@ -301,7 +316,7 @@ class Top10(RankingGroup):
 
     def receive_ranking(self, title, capacity, rows):
         if not self.window.job.cleared:
-            self.rankings[title] = capacity, rows
+            self.rankings[title] = capacity, PackedRows.pack(rows)
         self.display_ranking(rows)
 
     def display_ranking(self, rows):
@@ -370,11 +385,14 @@ class CachedGrid:
         def read(*, report):
             report("Reading cached rows")
             listing = reader(site, cache)
-            rows = (
-                [row for _, group in listing.rows for row in group]
-                if notifications
-                else listing.rows
-            )
+            if notifications:
+                listing.rows = [
+                    (name, PackedRows.pack(group)) for name, group in listing.rows
+                ]
+                rows = [entry for _, group in listing.rows for entry in group.entries]
+            else:
+                listing.rows = PackedRows.pack(listing.rows)
+                rows = listing.rows.entries
             numbers = list(dict.fromkeys(row.number for row in rows))
             if not numbers:
                 return listing, {}
@@ -394,6 +412,9 @@ class CachedGrid:
                         row.snatched = snatched
                     if grabbed is not None:
                         row.grabbed = grabbed
+            missing = [row for row in rows if row.number not in statuses]
+            for batch in batched(PackedRows(missing), 256):
+                cache.store_sources(site, batch)
             return listing, details
 
         def restored(result):
@@ -461,7 +482,6 @@ class Notifications(CachedGrid, NotificationActions, Collages):
                 tab.update_clear_button()
 
     def refresh(self):
-        self.finish_rows()
         self.seen = {
             (name, row.download)
             for name, rows in (self.listing.rows if self.listing else [])
@@ -491,7 +511,7 @@ class Notifications(CachedGrid, NotificationActions, Collages):
         visible = []
         for name, rows in page.rows:
             if name not in groups:
-                groups[name] = []
+                groups[name] = PackedRows([])
                 self.listing.rows.append((name, groups[name]))
                 self.collection.addItem(name)
             for row in rows:
@@ -670,29 +690,38 @@ class Bookmarks(CachedGrid, TorrentGrid):
         self.scanned(listing)
 
     def scanned(self, listing, streamed=0, index_missing=True):
-        self.finish_rows()
         if self.listing is None and not streamed and index_missing:
             self.render(listing)
             return
         previous = self.listing.rows if self.listing else []
         added = len(listing.rows) - len(previous)
         # Other grids can update tracker status between bookmark scans.
-        current = (self.view.numbers[row.number].data(Qt.UserRole) for row in previous)
-        changes = [
-            (old, row) for old, row in zip(current, listing.rows[added:]) if old != row
-        ]
-        if added < streamed or any(
-            replace(old, grabbed=row.grabbed, snatched=row.snatched) != row
-            for old, row in changes
-        ):
+        incoming = PackedRows.pack(listing.rows)
+        changes = []
+        rebuild = added < streamed
+        if not rebuild:
+            current = PackedRows(
+                [
+                    self.view.numbers[entry.number].info
+                    for entry in PackedRows.pack(previous).entries
+                ]
+            )
+            for old, row in zip(current, PackedRows(incoming.entries[added:])):
+                if old == row:
+                    continue
+                if replace(old, grabbed=row.grabbed, snatched=row.snatched) != row:
+                    rebuild = True
+                    break
+                changes.append(row)
+        if rebuild:
             # Removing a bookmark changes row positions without making the
             # remaining bookmarks new downloads.
             existing = set(self.view.numbers)
             # Publish membership only after the replacement rows are in place.
             with self.preserve_view():
                 super().reset()
-                self.listing = listing
-                self.add_rows(listing.rows, index_missing=False)
+                self.listing = replace(listing, rows=incoming)
+                self.add_rows(self.listing.rows, index_missing=False)
                 if index_missing:
                     self.index_numbers.extend(
                         n
@@ -701,14 +730,17 @@ class Bookmarks(CachedGrid, TorrentGrid):
                     )
                 self.update_count()
             return
-        for _, row in changes:
-            self.view.numbers[row.number].setData(Qt.UserRole, row)
+        for row in changes:
+            item = self.view.numbers[row.number]
+            item.info = replace(item.info, snatched=row.snatched, grabbed=row.grabbed)
+            self.view.model().update_status(item)
             self.filter_item(row.number)
-        self.window.cache.store_sources(self.window.site(), [row for _, row in changes])
-        self.listing = listing
+        for batch in batched(changes, 512):
+            self.window.cache.store_sources(self.window.site(), batch)
+        self.listing = replace(listing, rows=incoming)
         if added > streamed:
             self.add_rows(
-                listing.rows[streamed:added],
+                PackedRows(incoming.entries[streamed:added]),
                 prepend=True,
                 offset=streamed,
                 index_missing=index_missing,
@@ -732,7 +764,6 @@ class Bookmarks(CachedGrid, TorrentGrid):
         )
 
     def start_scan(self, title, operation, index_missing):
-        self.finish_rows()
         self.index_scan = index_missing
         self.streamed = 0
         self.refresh_button.setEnabled(False)
@@ -776,8 +807,10 @@ class Bookmarks(CachedGrid, TorrentGrid):
         )
 
     def show_rows(self, listing):
+        self.listing = replace(listing, rows=PackedRows.pack(listing.rows))
+        listing = self.listing
         if self.cached_details is not None:
-            self.defer_rows(listing.rows, covers=True)
+            self.cached_rows(listing.rows, covers=True)
         else:
             super().show_rows(listing)
         self.update_count()
@@ -788,7 +821,7 @@ class Bookmarks(CachedGrid, TorrentGrid):
             f"{count:,} bookmark" if count == 1 else f"{count:,} bookmarks"
         )
         if self.listing is not None:
-            self.window.bookmark_ids = set(self.deferred or self.view.numbers)
+            self.window.bookmark_ids = set(self.view.numbers)
         self.window.bookmarks_changed.emit()
 
 
@@ -1155,8 +1188,6 @@ class Window(QMainWindow):
 
     def jump_related(self, number):
         page = self.tabs.currentWidget()
-        if isinstance(page, TorrentGrid) and number in page.deferred:
-            page.finish_rows()
         if (
             not isinstance(page, TorrentGrid)
             or number not in page.view.numbers
@@ -1174,7 +1205,7 @@ class Window(QMainWindow):
         item = view.numbers[number]
         view.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
         view.doItemsLayout()
-        view.scrollToItem(item, view.ScrollHint.PositionAtCenter)
+        view.scrollTo(view.indexFromItem(item), view.ScrollHint.PositionAtCenter)
         view.setFocus()
 
     def open_torrent(self, number):
@@ -1197,7 +1228,8 @@ class Window(QMainWindow):
             index = tab.view.currentIndex()
             if tab.view.selectionModel().isSelected(index):
                 number = index.data(Qt.UserRole)
-        self.details.select(number)
+        if self.details.number != number:
+            self.details.select(number)
 
     def open_tab(self, index):
         tab = self.tabs.widget(index)

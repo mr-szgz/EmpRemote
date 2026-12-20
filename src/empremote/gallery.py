@@ -1,5 +1,6 @@
 from collections import deque
 from http.client import HTTPException
+from itertools import batched
 from threading import Lock
 from time import sleep
 from urllib.parse import urlsplit
@@ -43,12 +44,19 @@ def resolve_links(cache, links, *, report, rescan=False):
 
 def fetch_linked_images(cache, site, rows, *, report):
     total = len(rows)
+    for start, batch in enumerate(batched(rows, 128)):
+        if queue_cleared() or stop_requested():
+            return
+        fetch_linked_batch(cache, site, batch, start * 128, total, report)
+
+
+def fetch_linked_batch(cache, site, rows, start, total, report):
     metadata = cache.linked_metadata(site, [row.number for row in rows])
     missing = [row for row in rows if row.number not in metadata]
     if missing:
         stored = cache.source_ids(site, [row.number for row in missing])
         cache.store_sources(site, [row for row in missing if row.number not in stored])
-    for done, row in enumerate(rows):
+    for done, row in enumerate(rows, start):
         if queue_cleared() or stop_requested():
             return
         number = row.number

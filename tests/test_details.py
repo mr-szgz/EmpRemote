@@ -500,7 +500,7 @@ def test_linked_batch_stop_and_deferred_scope(window, qtbot, monkeypatch):
     listing = grid_listing(window, range(100, 240))
     page.render(listing, cached_details={})
     page.title_filter.setText("absent")
-    assert 239 not in page.view.numbers
+    assert page.view.model().rowCount() == 0 and not page.view.model().pages
     started, release = Event(), Event()
     seen = []
 
@@ -525,7 +525,7 @@ def test_linked_batch_stop_and_deferred_scope(window, qtbot, monkeypatch):
     page.all_linked_button.click()
     qtbot.waitUntil(lambda: not page.linked_job.isActive(), timeout=10000)
     assert seen == list(range(100, 240))
-    assert 239 not in page.view.numbers
+    assert page.view.model().rowCount() == 0 and not page.view.model().pages
 
 
 def test_cover_gallery_wheel_and_late_images(window, qtbot, monkeypatch):
@@ -1160,7 +1160,7 @@ def test_grid_account_and_seeder_sort(window, layout, deferred):
         row.seeds = seeds
     if deferred:
         page.cached_details = {}
-        page.defer_rows(rows[:3])
+        page.cached_rows(rows[:3])
     else:
         page.add_rows(rows[:3], index_missing=False)
 
@@ -1174,7 +1174,7 @@ def test_grid_account_and_seeder_sort(window, layout, deferred):
     page.sort_order.setCurrentText("Most seeders first")
     assert visible() == [31, 30, 32]
     if deferred:
-        page.defer_rows(rows[3:])
+        page.cached_rows(rows[3:])
     else:
         page.add_rows(rows[3:], index_missing=False)
     assert visible() == [33, 31, 30, 32]
@@ -1205,10 +1205,10 @@ def test_status_sort_promotes_unloaded_result(window):
     page.hide_snatched.setChecked(False)
     page.render(grid_listing(window, range(200, 400)), cached_details={})
     page.sort_order.setCurrentText("Grabbed first")
-    assert 399 not in page.view.numbers
+    assert not page.view.model().pages
     page.update_statuses(window.site(), {399: (False, True)})
     assert page.item_id(page.view.item(0)) == 399
-    page.append_rows()
+    page.view.doItemsLayout()
     assert page.item_id(page.view.item(0)) == 399
     page.sort_order.setCurrentText("Tracker order")
     assert page.item_id(page.view.item(0)) == 200
@@ -1273,11 +1273,11 @@ def test_grid_status_tracks_other_grid_updates(window, deferred):
     bookmarks.status_filter.setCurrentText("Grabbed")
     assert not item.isHidden()
     _, source = window.cache.torrent_source(window.site(), 17)
-    assert item.data(Qt.UserRole) == source
+    assert item.info.unpack() == source
 
     bookmarks.scanned(listing, index_missing=False)
     assert item.isHidden()
-    assert search.view.numbers[17].data(Qt.UserRole).snatched
+    assert search.view.numbers[17].info.snatched
     bookmarks.status_filter.setCurrentText("Snatched")
     assert not item.isHidden()
 
@@ -1425,7 +1425,7 @@ def test_orientation_beyond_first_cached_batch(window, qtbot):
     window.cache.store_thumbnail(SITE + "/tall", b"P6\n1 2\n255\nabcdef")
     page.render(listing, cached_details={})
     window.tabs.setCurrentWidget(page)
-    assert page.view.count() == 128
+    assert page.view.count() == 260
     page.orientation_filter.setCurrentText("Portrait")
     qtbot.waitUntil(
         lambda: 459 in page.view.numbers and not page.view.numbers[459].isHidden()
@@ -1836,7 +1836,7 @@ def test_new_filter_tracks_membership_and_status(window, deferred):
     bookmarks.apply_bookmark_change(grid_listing(window, [33, 34]))
     if deferred:
         page.cached_details = {}
-        page.defer_rows(rows)
+        page.cached_rows(rows)
     else:
         page.add_rows(rows, index_missing=False)
     page.title_filter.setText("3")
@@ -1996,7 +1996,7 @@ def test_tag_scope_includes_deferred_notifications(window, qtbot):
     page.render(listing, cached_details=cached)
     window.tabs.setCurrentWidget(page)
     dock.scope.setCurrentText("Current View")
-    assert page.view.count() == 128
+    assert page.view.count() == 300
     assert dock.counts == {"common": 300, "tail": 1}
     page.title_filter.setText("100")
     page.view.numbers[100].setSelected(True)
@@ -2688,12 +2688,10 @@ def test_cover_layouts(window, qtbot):
     view.populate(grid_listing(window, [17, 18, 19]).rows)
     first, second, third = (view.item(i) for i in range(3))
     for item, height in zip((first, second, third), (200, 50, 100)):
-        assert not item.text() and not item.toolTip()
+        assert not view.indexFromItem(item).data(Qt.ToolTipRole)
         pixmap = QPixmap(100, height)
         pixmap.fill(Qt.red)
-        view.set_cover(
-            item.data(Qt.UserRole).number, str(height), pixmap.size(), pixmap.toImage()
-        )
+        view.set_cover(item.info.number, str(height), pixmap.size(), pixmap.toImage())
     second.setSelected(True)
     rect = view.visualItemRect
     assert page.layout_mode.currentText() == "Grid"
@@ -2709,7 +2707,8 @@ def test_cover_layouts(window, qtbot):
         view.verticalScrollBar().maximum()
         == rect(first).height() - view.viewport().height()
     )
-    first.setHidden(True)
+    first.hidden = True
+    view.rebuild()
     qtbot.waitUntil(lambda: rect(third).top() == 0)
     page.layout_mode.setCurrentText("Grid")
     assert rect(second).size() == rect(third).size()
@@ -3928,3 +3927,88 @@ def test_shared_decoded_cache(window, qtbot, monkeypatch):
         page.fetch_images()
         assert not page.view.loader.isActive()
         assert memory.used <= 4 * MIB
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_paged_grid_large_snapshot(window, qtbot, monkeypatch, mode):
+    from threading import Event
+
+    from empremote import grid, grid_model
+    from empremote.grid_model import RESIDENT
+
+    monkeypatch.setattr(app.CachedGrid, "restore", Mock())
+    monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
+    window.details.delay.setInterval(60000)
+    page = window.pages[0]
+    window.tabs.setCurrentWidget(page)
+    page.layout_mode.setCurrentText(mode)
+    view = page.view
+    model = view.model()
+    listing = grid_listing(window, range(10000, 20000))
+    page.render(listing, cached_details={})
+    assert model.rowCount() == 10000
+    qtbot.waitUntil(lambda: 0 in model.pages)
+    first = view.numbers[10000]
+    view.setCurrentItem(first)
+    page.select_mode.click()
+    bar = view.verticalScrollBar()
+    for fraction in [1, 0.5, 0.75, 0.25, 0.1, 0.9, 0.4, 0.2, 1]:
+        bar.setValue(int(bar.maximum() * fraction))
+        qtbot.waitUntil(
+            lambda: all(
+                view.indexFromItem(view.numbers[n]).data(Qt.UserRole) is not None
+                for n in view.visible_numbers()
+            )
+        )
+        assert len(model.pages) <= RESIDENT and len(model.wanted) <= RESIDENT
+    assert 0 not in model.pages and first.isSelected()
+    assert 19999 in view.visible_numbers()
+    last = view.numbers[19999]
+    qtbot.mouseClick(
+        view.viewport(), Qt.LeftButton, pos=view.visualItemRect(last).center()
+    )
+    assert {r.number for r in page.selected()} == {10000, 19999}
+    page.sort_order.setCurrentText("Title Z–A")
+    assert model.tiles[0] is last and first.isSelected() and last.isSelected()
+    page.title_filter.setText("1999")
+    assert [tile.info.number for tile in model.tiles] == list(
+        range(19999, 19989, -1)
+    ) + [11999]
+    assert [r.number for r in page.selected()] == [19999]
+    view.invert_selection()
+    assert {r.number for r in page.selected()} == set(range(19990, 19999)) | {11999}
+    targets = []
+    monkeypatch.setattr(
+        grid,
+        "fetch_linked_images",
+        lambda cache, site, rows, report: targets.extend(r.number for r in rows),
+    )
+    page.fetch_linked(True)
+    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    assert targets == list(range(10000, 20000))
+    page.clear_filters_button.click()
+    view.selectAll()
+    assert len(view.selectedItems()) == 10000
+    view.clearSelection()
+    qtbot.keyClick(view, Qt.Key_End)
+    assert view.currentItem() is first
+    qtbot.keyClick(view, Qt.Key_Home)
+    assert view.currentItem() is last
+    qtbot.waitUntil(lambda: model.future is None)
+    original = grid_model.read_page
+    started = Event()
+    resume = Event()
+
+    def pause(entries):
+        started.set()
+        assert resume.wait(5)
+        return original(entries)
+
+    monkeypatch.setattr(grid_model, "read_page", pause)
+    bar.setValue(bar.maximum() // 2)
+    qtbot.waitUntil(started.is_set)
+    page.render(grid_listing(window, [30000, 30001]), cached_details={})
+    resume.set()
+    qtbot.waitUntil(lambda: 0 in model.pages)
+    assert model.rowCount() == 2 and model.index(0).data(Qt.UserRole).number == 30001
+    assert not view.selectedItems() and set(model.pages) == {0}

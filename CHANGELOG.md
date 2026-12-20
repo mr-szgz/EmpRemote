@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-19
+
+### Changed
+
+- Paged torrent grids on demand and made the scrollbar cover the full filtered result set immediately.
+- Kept sorting, filters, tag counts, selection and whole-grid actions consistent across unloaded pages.
+- Stabilized Grid and Masonry scrolling as covers loaded and the window resized.
+
 ## [0.41.0] - 2026-12-19
 
 ### Added

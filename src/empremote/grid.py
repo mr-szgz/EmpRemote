@@ -3,17 +3,18 @@ from bisect import bisect_right
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
-from functools import cached_property, partial
-from itertools import islice, pairwise
+from functools import partial
+from itertools import batched, islice, pairwise
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from PySide6.QtCore import (
     QItemSelection,
     QItemSelectionModel,
+    QModelIndex,
     QObject,
     QPoint,
+    QRect,
     QSize,
     Qt,
     QTimer,
@@ -26,6 +27,7 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPolygon,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -33,13 +35,13 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
+    QListView,
     QMenu,
     QPushButton,
     QSpinBox,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
@@ -49,6 +51,8 @@ from . import NO_PROFILE, tracker
 from .covers import decode_cover, read_covers
 from .details import index_detail, lookup
 from .gallery import fetch_linked_images
+from .grid_model import GridModel, RowState
+from .grid_records import PackedRows
 from .images import cover_orientation, image
 from .jobs import Job
 from .tags import Tags
@@ -76,7 +80,7 @@ class CoverDelegate(QStyledItemDelegate):
         self.related.changed.connect(view.viewport().update)
 
     def sizeHint(self, option, index):
-        size = self.masonry and self.view.item(index.row()).cover_size
+        size = self.masonry and self.view.model().tiles[index.row()].cover_size
         if size:
             return QSize(self.width, round(self.width * size.height() / size.width()))
         return QSize(self.width, self.width * 3 // 4)
@@ -88,7 +92,7 @@ class CoverDelegate(QStyledItemDelegate):
             rect,
             option.palette.highlight() if selected else option.palette.alternateBase(),
         )
-        item = self.view.numbers[index.data(Qt.UserRole).number]
+        item = self.view.model().tiles[index.row()]
         icon = self.view.memory.get(item.cover_url)
         if not icon:
             painter.save()
@@ -100,7 +104,7 @@ class CoverDelegate(QStyledItemDelegate):
             painter.drawText(
                 rect.adjusted(10, 8, -10, -8),
                 Qt.AlignCenter | Qt.TextWordWrap | Qt.TextWrapAnywhere,
-                index.data(Qt.AccessibleTextRole),
+                index.data(Qt.AccessibleTextRole) or "",
             )
             painter.restore()
         if icon:
@@ -110,7 +114,7 @@ class CoverDelegate(QStyledItemDelegate):
             painter.save()
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.drawImage(target, icon)
-            matches = self.related.count(index.data(Qt.UserRole).number)
+            matches = self.related.count(item.info.number)
             if matches:
                 count = matches + 1
                 painter.setRenderHint(QPainter.Antialiasing)
@@ -128,7 +132,7 @@ class CoverDelegate(QStyledItemDelegate):
                 painter.drawRoundedRect(badge, 6, 6)
                 painter.drawText(badge, Qt.AlignCenter, str(count))
             painter.restore()
-        if self.is_bookmarked(index.data(Qt.UserRole).number):
+        if self.is_bookmarked(item.info.number):
             bounds = target if icon else rect
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing)
@@ -150,42 +154,38 @@ SORT_KEYS = {
 }
 
 
-class TorrentItem(QListWidgetItem):
-    def __init__(self, torrent):
-        super().__init__()
-        self.setData(Qt.AccessibleTextRole, torrent.title)
-        self.setData(Qt.UserRole, torrent)
-        self.uploaded = torrent.uploaded
-        self.cover_url = torrent.cover
-        self.cover_size = None
-        self.orientation = None
-        self.deferred = False
-
-    @cached_property
-    def upload_time(self):
-        return datetime.strptime(self.uploaded, "%b %d %Y, %H:%M")
-
-    def __lt__(self, other):
-        return self.rank < other.rank
+def ranges(positions):
+    if positions:
+        start = positions[0]
+        for previous, current in pairwise(positions):
+            if current != previous + 1:
+                yield start, previous
+                start = current
+        yield start, positions[-1]
 
 
-class Grid(QListWidget):
+class Grid(QListView):
+    itemSelectionChanged = Signal()
+    currentItemChanged = Signal()
+    itemDoubleClicked = Signal(object)
     cache_checked = Signal(list)
     cover_ready = Signal(int)
-    selecting_all = Signal()
     layout_changed = Signal()
 
     def __init__(self, window):
         super().__init__()
-        self.setViewMode(QListWidget.IconMode)
-        self.setMovement(QListWidget.Free)
-        self.setDragDropMode(QListWidget.NoDragDrop)
-        self.setResizeMode(QListWidget.Adjust)
-        self.setSelectionMode(QListWidget.ExtendedSelection)
+        self.columns = []
+        self.rects = []
+        self.content_height = 0
+        self.setViewMode(QListView.IconMode)
+        self.setMovement(QListView.Free)
+        self.setDragDropMode(QListView.NoDragDrop)
+        self.setResizeMode(QListView.Adjust)
+        self.setSelectionMode(QListView.ExtendedSelection)
         self.covers = CoverDelegate(self, window)
         window.bookmarks_changed.connect(self.viewport().update)
         self.setItemDelegate(self.covers)
-        self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.cache = window.cache
         self.loader = TorrentBatch(self, window.activity)
         self.timer = QTimer(self, singleShot=True)
@@ -206,7 +206,22 @@ class Grid(QListWidget):
         self.pending = {}
         self.numbers = {}
         self.tracker_order = []
-        self.columns = []
+        self.ordered = []
+        self.refilter = QTimer(self, singleShot=True)
+        self.refilter.timeout.connect(self.rebuild)
+        self.setModel(GridModel(self, self.pool))
+        self.selectionModel().selectionChanged.connect(self.emit_selection)
+        self.selectionModel().currentChanged.connect(self.emit_current)
+        self.doubleClicked.connect(self.activate_tile)
+
+    def emit_selection(self):
+        self.itemSelectionChanged.emit()
+
+    def emit_current(self):
+        self.currentItemChanged.emit()
+
+    def activate_tile(self, index):
+        self.itemDoubleClicked.emit(self.model().tiles[index.row()])
 
     def set_layout(self, mode):
         self.covers.masonry = mode == "Masonry"
@@ -214,68 +229,257 @@ class Grid(QListWidget):
 
     def set_select_mode(self, enabled):
         self.setSelectionMode(
-            QListWidget.MultiSelection if enabled else QListWidget.ExtendedSelection
+            QListView.MultiSelection if enabled else QListView.ExtendedSelection
         )
 
+    def count(self):
+        return len(self.ordered)
+
+    def item(self, row):
+        return self.ordered[row]
+
+    def indexFromItem(self, item):
+        return self.model().index(item.position)
+
+    def selectedItems(self):
+        return [
+            self.model().tiles[i.row()] for i in self.selectionModel().selectedRows()
+        ]
+
+    def currentItem(self):
+        index = self.currentIndex()
+        if index.isValid():
+            return self.model().tiles[index.row()]
+
+    def setCurrentItem(self, item, flags=QItemSelectionModel.ClearAndSelect):
+        self.selectionModel().setCurrentIndex(self.indexFromItem(item), flags)
+
     def selectAll(self):
-        self.selecting_all.emit()
-        super().selectAll()
+        m = self.model()
+        if m.tiles:
+            self.selectionModel().select(
+                QItemSelection(m.index(0), m.index(len(m.tiles) - 1)),
+                QItemSelectionModel.ClearAndSelect,
+            )
 
     def invert_selection(self):
-        self.selecting_all.emit()
-        visible = QItemSelection()
-        model = self.model()
-        start = 0
-        for row in range(self.count() + 1):
-            if row == self.count() or self.isRowHidden(row):
-                if start < row:
-                    visible.select(model.index(start, 0), model.index(row - 1, 0))
-                start = row + 1
-        self.selectionModel().select(visible, QItemSelectionModel.Toggle)
+        m = self.model()
+        if m.tiles:
+            self.selectionModel().select(
+                QItemSelection(m.index(0), m.index(len(m.tiles) - 1)),
+                QItemSelectionModel.Toggle,
+            )
+
+    def rebuild(self):
+        self.refilter.stop()
+        selected = self.selectedItems()
+        current = self.currentItem()
+        tiles = []
+        for rank, item in enumerate(self.ordered):
+            item.rank = rank
+            item.position = -1
+            if not item.hidden:
+                tiles.append(item)
+        self.blockSignals(True)
+        self.columns.clear()
+        self.rects.clear()
+        self.model().reset_rows(tiles)
+        self.doItemsLayout()
+        if current and current.position >= 0:
+            self.setCurrentItem(current, QItemSelectionModel.NoUpdate)
+        selection = QItemSelection()
+        positions = sorted(item.position for item in selected if item.position >= 0)
+        for start, stop in ranges(positions):
+            selection.select(self.model().index(start), self.model().index(stop))
+        if selection:
+            self.selectionModel().select(selection, QItemSelectionModel.Select)
+        self.blockSignals(False)
+        self.layout_changed.emit()
+        self.itemSelectionChanged.emit()
 
     def doItemsLayout(self):
         gap = 6
-        width = self.viewport().width()
-        columns = max(1, round((width + gap) / (208 + gap)))
-        self.covers.width = (width + gap) // columns - gap
-        super().doItemsLayout()
-        heights = [0] * columns
-        self.columns = [[] for _ in heights]
-        for row in range(self.count()):
-            if self.isRowHidden(row):
-                continue
-            index = self.model().index(row, 0)
-            column = heights.index(min(heights))
-            x = column * (self.covers.width + gap)
-            self.setPositionForIndex(QPoint(x, heights[column]), index)
-            bottom = heights[column] + self.rectForIndex(index).height()
-            self.columns[column].append((bottom, row))
-            heights[column] = bottom + gap
-        self.resizeContents(width, max(0, max(heights) - gap))
+        width = max(1, self.viewport().width())
+        count = max(1, round((width + gap) / 214))
+        self.covers.width = max(1, (width + gap) // count - gap)
+        w = self.covers.width
+        bar = self.verticalScrollBar()
+        offset = bar.value()
+        anchor = None
+        at_end = offset and offset == bar.maximum()
+        if offset and self.rects:
+            for column in self.columns:
+                first = bisect_right(column, (offset, len(self.rects)))
+                if first < len(column):
+                    row = column[first][1]
+                    anchor = row, self.rects[row].top() - offset
+                    break
+        heights = [0] * count
+        columns = [[] for _ in heights]
+        rects = []
+        for row, item in enumerate(self.model().tiles):
+            size = item.cover_size
+            h = (
+                round(w * size.height() / size.width())
+                if self.covers.masonry and size
+                else w * 3 // 4
+            )
+            col = heights.index(min(heights))
+            rects.append(QRect(col * (w + gap), heights[col], w, h))
+            heights[col] += h
+            columns[col].append((heights[col], row))
+            heights[col] += gap
+        self.rects = rects
+        self.columns = columns
+        self.content_height = max(heights) - gap
         self.updateGeometries()
+        if at_end:
+            bar.setValue(bar.maximum())
+        elif anchor and anchor[0] < len(rects):
+            bar.setValue(rects[anchor[0]].top() - anchor[1])
+        self.viewport().update()
         self.layout_changed.emit()
 
+    def updateGeometries(self):
+        bar = self.verticalScrollBar()
+        height = self.viewport().height()
+        bar.setPageStep(height)
+        bar.setSingleStep(48)
+        bar.setRange(0, max(0, self.content_height - height))
+
+    def resizeEvent(self, event):
+        self.doItemsLayout()
+
+    def verticalOffset(self):
+        return self.verticalScrollBar().value()
+
+    def scrollContentsBy(self, dx, dy):
+        self.viewport().update()
+
+    def visualRect(self, index):
+        if index.isValid() and index.row() < len(self.rects):
+            return self.rects[index.row()].translated(0, -self.verticalOffset())
+        return QRect()
+
+    def visualItemRect(self, item):
+        return self.visualRect(self.indexFromItem(item))
+
+    def indexAt(self, point):
+        y = point.y() + self.verticalOffset()
+        col = point.x() // (self.covers.width + 6)
+        if 0 <= col < len(self.columns):
+            column = self.columns[col]
+            pos = bisect_right(column, (y, len(self.rects)))
+            if pos < len(column):
+                row = column[pos][1]
+                if self.rects[row].contains(point.x(), y):
+                    return self.model().index(row)
+        return QModelIndex()
+
+    def itemAt(self, point):
+        index = self.indexAt(point)
+        if index.isValid():
+            return self.model().tiles[index.row()]
+
+    def scrollTo(self, index, hint=QListView.EnsureVisible):
+        if not index.isValid() or index.row() >= len(self.rects):
+            return
+        rect = self.rects[index.row()]
+        bar = self.verticalScrollBar()
+        if hint == self.ScrollHint.PositionAtCenter:
+            bar.setValue(rect.center().y() - bar.pageStep() // 2)
+        elif hint == self.ScrollHint.PositionAtTop or rect.top() < bar.value():
+            bar.setValue(rect.top())
+        elif (
+            hint == self.ScrollHint.PositionAtBottom
+            or rect.bottom() >= bar.value() + bar.pageStep()
+        ):
+            bar.setValue(rect.bottom() + 1 - bar.pageStep())
+
+    def moveCursor(self, action, modifiers):
+        row = self.currentIndex().row()
+        if not self.rects:
+            return QModelIndex()
+        if row < 0 or action == self.CursorAction.MoveHome:
+            row = 0
+        elif action == self.CursorAction.MoveEnd:
+            row = len(self.rects) - 1
+        elif action in (self.CursorAction.MoveNext, self.CursorAction.MovePrevious):
+            row += 1 if action == self.CursorAction.MoveNext else -1
+        else:
+            rect = self.rects[row]
+            x = rect.x() // (self.covers.width + 6)
+            y = rect.center().y()
+            if action in (self.CursorAction.MoveUp, self.CursorAction.MoveDown):
+                y = (
+                    rect.top() - 7
+                    if action == self.CursorAction.MoveUp
+                    else rect.bottom() + 7
+                )
+            elif action in (
+                self.CursorAction.MovePageUp,
+                self.CursorAction.MovePageDown,
+            ):
+                y += self.viewport().height() * (
+                    1 if action == self.CursorAction.MovePageDown else -1
+                )
+            else:
+                x += 1 if action == self.CursorAction.MoveRight else -1
+            if 0 <= x < len(self.columns) and self.columns[x]:
+                column = self.columns[x]
+                row = column[
+                    min(len(column) - 1, bisect_right(column, (y, len(self.rects))))
+                ][1]
+        return self.model().index(max(0, min(row, len(self.rects) - 1)))
+
+    def setSelection(self, rect, flags):
+        selection = QItemSelection()
+        for n in self.visible_numbers():
+            tile = self.numbers[n]
+            if rect.intersects(self.visualItemRect(tile)):
+                index = self.indexFromItem(tile)
+                selection.select(index, index)
+        self.selectionModel().select(selection, flags)
+
+    def visualRegionForSelection(self, selection):
+        return QRegion(self.viewport().rect())
+
+    def paintEvent(self, event):
+        painter = QPainter(self.viewport())
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        base = option.state
+        for n in self.visible_numbers():
+            tile = self.numbers[n]
+            option.rect = self.visualItemRect(tile)
+            option.state = base | QStyle.State_Selected if tile.isSelected() else base
+            self.covers.paint(painter, option, self.indexFromItem(tile))
+        painter.end()
+
     def visible_numbers(self, margin=0):
-        # Each column is ordered by tile bottom, including in Masonry.
-        viewport = self.viewport().rect().adjusted(0, -margin, 0, margin)
+        top = self.verticalOffset() - margin
+        bottom = top + self.viewport().height() + 2 * margin
         for column in self.columns:
-            first = bisect_right(column, (self.verticalOffset() - margin, self.count()))
+            first = bisect_right(column, (top, len(self.rects)))
             for i in range(first, len(column)):
-                item = self.item(column[i][1])
-                rect = self.visualItemRect(item)
-                if rect.top() > viewport.bottom():
+                row = column[i][1]
+                if self.rects[row].top() >= bottom:
                     break
-                if not item.isHidden() and rect.intersects(viewport):
-                    yield item.data(Qt.UserRole).number
+                yield self.model().tiles[row].info.number
 
     def clear_rows(self):
         self.generation += 1
         self.reflow.stop()
         self.forget_images()
         self.columns.clear()
+        self.rects.clear()
+        self.refilter.stop()
         if self.loader.isActive():
             self.loader.cancel_sequence()
-        self.clear()
+        self.ordered.clear()
+        self.model().reset_rows([])
+        self.content_height = 0
+        self.updateGeometries()
         self.unchecked.clear()
         self.pending.clear()
         self.numbers.clear()
@@ -285,29 +489,24 @@ class Grid(QListWidget):
 
     def populate(self, rows, *, prepend=False, offset=0):
         added = []
-        for row in rows:
+        for row in PackedRows.pack(rows).entries:
             if row.number in self.numbers:
                 continue
-            item = TorrentItem(row)
-            if prepend:
-                self.insertItem(offset + len(added), item)
-            else:
-                self.addItem(item)
+            item = RowState(self, row)
             added.append(row.number)
             self.numbers[row.number] = item
             if row.cover:
                 self.queue_cover(row.number, row.cover)
         start = offset if prepend else len(self.tracker_order)
         self.tracker_order[start:start] = [self.numbers[n] for n in added]
+        self.order_items(self.tracker_order)
         return added
 
     def sort_torrents(self, field, reverse):
         items = self.tracker_order
         if field in SORT_KEYS:
             key = SORT_KEYS[field]
-            items = sorted(
-                items, key=lambda i: key(i.data(Qt.UserRole)), reverse=reverse
-            )
+            items = sorted(items, key=lambda i: key(i.info), reverse=reverse)
         elif field == "uploaded":
             dated = [item for item in items if item.uploaded is not None]
             dated.sort(key=lambda i: i.upload_time, reverse=reverse)
@@ -315,10 +514,8 @@ class Grid(QListWidget):
         self.order_items(items)
 
     def order_items(self, items):
-        for rank, item in enumerate(items):
-            item.rank = rank
-        self.sortItems()
-        self.doItemsLayout()
+        self.ordered = list(items)
+        self.rebuild()
 
     def queue_cover(self, number, url):
         self.numbers[number].cover_url = url
@@ -340,6 +537,7 @@ class Grid(QListWidget):
         if not self.isVisible():
             return
         visible = list(self.visible_numbers())
+        self.model().request(sorted(self.numbers[n].position for n in visible))
         wanted = dict.fromkeys(visible + list(self.visible_numbers(200)))
         self.wanted = set(wanted)
         self.visible_urls = {self.numbers[n].cover_url for n in visible}
@@ -706,17 +904,9 @@ class TorrentGrid(Browser):
         self.settings_key = self.kind
         self.clearing_filters = False
         self.cached_details = None
-        self.deferred = {}
-        self.remaining = deque()
-        self.cached_order = []
         self.view = Grid(window)
-        self.view.selecting_all.connect(self.finish_rows)
         self.view.cover_ready.connect(self.cover_ready)
         window.detail_cover_loaded.connect(self.detail_cover_loaded)
-        self.fill_timer = QTimer(self, singleShot=True)
-        self.fill_timer.timeout.connect(self.fill_filtered_view)
-        scroll = self.view.verticalScrollBar()
-        scroll.valueChanged.connect(self.scroll_rows)
         self.connect_view()
         self.layout_mode = QComboBox()
         self.layout_mode.addItems(["Grid", "Masonry"])
@@ -935,10 +1125,6 @@ class TorrentGrid(Browser):
         self.view.verticalScrollBar().setValue(scroll)
 
     def clear_grid(self):
-        self.fill_timer.stop()
-        self.deferred.clear()
-        self.remaining.clear()
-        self.cached_order.clear()
         self.clear_pending_images()
         self.clear_pending_index()
         self.index_position = 0
@@ -955,14 +1141,16 @@ class TorrentGrid(Browser):
             self.index_timer.start()
 
     def show_rows(self, listing):
-        self.add_rows(listing.rows)
+        self.listing = replace(listing, rows=PackedRows.pack(listing.rows))
+        self.add_rows(self.listing.rows)
 
     def add_rows(self, rows, *, prepend=False, offset=0, index_missing=True):
         added = self.view.populate(rows, prepend=prepend, offset=offset)
         self.update_fetch_button()
         if not added:
             return
-        self.window.cache.store_sources(self.window.site(), rows)
+        for batch in batched(rows, 512):
+            self.window.cache.store_sources(self.window.site(), batch)
         unreported = [
             row.number for row in rows if row.snatched is None and row.grabbed is None
         ]
@@ -971,10 +1159,7 @@ class TorrentGrid(Browser):
                 self.window.site(), unreported
             ):
                 item = self.view.numbers[number]
-                item.setData(
-                    Qt.UserRole,
-                    replace(item.data(Qt.UserRole), snatched=snatched, grabbed=grabbed),
-                )
+                item.info = replace(item.info, snatched=snatched, grabbed=grabbed)
         cached = self.window.cache.grid_details(self.window.site(), added)
         self.apply_details(cached)
         if index_missing:
@@ -984,121 +1169,27 @@ class TorrentGrid(Browser):
             self.filter_item(number)
         if self.sort_order.currentIndex():
             self.sort_rows()
+        elif self.view.refilter.isActive():
+            self.view.rebuild()
         if self.index_numbers and self.isVisible():
             self.index_timer.start()
 
     def total_rows(self):
-        return len(self.deferred) if self.deferred else self.view.count()
+        return self.view.count()
 
-    def defer_rows(self, rows, *, covers=False):
-        for row in rows:
-            self.deferred.setdefault(row.number, row)
-        self.restore_covers = covers
-        self.tags.add_many(
-            (number, self.cached_details[number][0])
-            for number in self.deferred
-            if number in self.cached_details
+    def cached_rows(self, rows, *, covers=False):
+        added = self.view.populate(rows)
+        self.apply_details(
+            (n, *self.cached_details[n]) for n in added if n in self.cached_details
         )
-        self.order_deferred()
+        if covers:
+            self.queue_covers(added)
+        self.filter_rows()
+        if self.sort_order.currentIndex():
+            self.sort_rows()
         self.update_fetch_button()
 
-    def order_deferred(self):
-        field, reverse = self.sort_order.currentData()
-        rows = list(self.deferred.values())
-        if field in SORT_KEYS:
-            rows.sort(key=SORT_KEYS[field], reverse=reverse)
-        elif field == "uploaded":
-
-            def uploaded(row):
-                if row.uploaded is not None:
-                    return row.uploaded
-                if row.number in self.cached_details:
-                    return self.cached_details[row.number][2]
-
-            dated = [row for row in rows if uploaded(row) is not None]
-            dated.sort(
-                key=lambda row: datetime.strptime(uploaded(row), "%b %d %Y, %H:%M"),
-                reverse=reverse,
-            )
-            rows = dated + [row for row in rows if uploaded(row) is None]
-        self.cached_order = [row.number for row in rows]
-        self.view.verticalScrollBar().setValue(0)
-        self.remaining = deque(row for row in rows if self.matches(row))
-        # Keep the visible rows contiguous even when a prior search loaded the tail.
-        selected = {self.item_id(item) for item in self.view.selectedItems()}
-        limit = 128
-        for position, row in enumerate(self.remaining, 1):
-            if row.number in selected:
-                limit = max(limit, position)
-            if row.number in self.view.numbers and position > limit:
-                item = self.view.numbers[row.number]
-                item.deferred = True
-                item.setHidden(True)
-        self.append_rows(limit)
-
-    def fill_filtered_view(self):
-        # A batch of hidden cards may leave no scrollbar to request the next one.
-        if (
-            self.remaining
-            and self.orientation_filter.currentIndex()
-            and not self.view.unchecked
-            and not self.view.loader.isActive()
-            and not self.cover_queue
-            and self.view.verticalScrollBar().maximum() == 0
-        ):
-            self.append_rows()
-
-    def scroll_rows(self, value):
-        bar = self.view.verticalScrollBar()
-        if value and self.remaining and value + bar.pageStep() >= bar.maximum():
-            self.append_rows()
-
-    def append_rows(self, limit=128):
-        batch = [
-            self.remaining.popleft() for _ in range(min(limit, len(self.remaining)))
-        ]
-        while self.remaining and self.remaining[0].number in self.view.numbers:
-            batch.append(self.remaining.popleft())
-        self.populate_cached(batch)
-        if self.remaining and self.orientation_filter.currentIndex():
-            self.fill_timer.start()
-
-    def populate_cached(self, batch):
-        added = self.view.populate(batch)
-        if added:
-            self.window.cache.store_sources(
-                self.window.site(), [self.deferred[n] for n in added]
-            )
-            for number in added:
-                if number in self.cached_details:
-                    _, cover, uploaded = self.cached_details[number]
-                    self.apply_cover(number, cover, uploaded)
-            if self.restore_covers:
-                self.queue_covers(added)
-            self.update_fetch_button()
-        for row in batch:
-            self.view.numbers[row.number].deferred = False
-            self.filter_item(row.number)
-        self.view.tracker_order = [
-            self.view.numbers[n] for n in self.deferred if n in self.view.numbers
-        ]
-        self.view.order_items(
-            self.view.numbers[n] for n in self.cached_order if n in self.view.numbers
-        )
-        self.prioritize_covers()
-
-    def finish_rows(self):
-        if self.deferred:
-            self.remaining.clear()
-            self.populate_cached(list(self.deferred.values()))
-            self.deferred.clear()
-            self.cached_order.clear()
-            self.cached_details = None
-
     def sort_rows(self):
-        if self.deferred:
-            self.order_deferred()
-            return
         self.view.sort_torrents(*self.sort_order.currentData())
         self.prioritize_covers()
 
@@ -1113,12 +1204,9 @@ class TorrentGrid(Browser):
         field = self.sort_order.currentData()[0]
         for number, (snatched, grabbed) in statuses.items():
             item = self.view.numbers.get(number)
-            if number in self.deferred:
-                row = self.deferred[number]
-            elif item is not None:
-                row = item.data(Qt.UserRole)
-            else:
+            if item is None:
                 continue
+            row = item.info
             if snatched is None:
                 snatched = row.snatched
             if grabbed is None:
@@ -1126,16 +1214,15 @@ class TorrentGrid(Browser):
             if (snatched, grabbed) == (row.snatched, row.grabbed):
                 continue
             updated = replace(row, snatched=snatched, grabbed=grabbed)
-            if number in self.deferred:
-                self.deferred[number] = updated
-                reorder = True
-            elif field in ("snatched", "grabbed"):
+            if field in ("snatched", "grabbed"):
                 reorder |= getattr(row, field) != getattr(updated, field)
-            if item is not None:
-                item.setData(Qt.UserRole, updated)
-                self.filter_item(number)
+            item.info = updated
+            self.view.model().update_status(item)
+            self.filter_item(number)
         if reorder:
             self.sort_rows()
+        elif self.view.refilter.isActive():
+            self.view.rebuild()
 
     def refresh_bookmarked(self):
         if self.status_filter.currentText() in ("New", "Bookmarked"):
@@ -1174,17 +1261,13 @@ class TorrentGrid(Browser):
 
     def filter_item(self, number):
         item = self.view.numbers[number]
-        hidden = (
-            item.deferred
-            or not self.matches(item.data(Qt.UserRole))
-            or (
-                self.orientation_filter.currentIndex() != 0
-                and item.orientation != self.orientation_filter.currentText()
-            )
+        hidden = not self.matches(item.info) or (
+            self.orientation_filter.currentIndex() != 0
+            and item.orientation != self.orientation_filter.currentText()
         )
-        if hidden and item.isSelected():
-            item.setSelected(False)
-        item.setHidden(hidden)
+        if item.hidden != bool(hidden):
+            item.hidden = bool(hidden)
+            self.view.refilter.start(0)
 
     def clear_filters(self):
         self.clearing_filters = True
@@ -1200,24 +1283,23 @@ class TorrentGrid(Browser):
             return
         for number in self.view.numbers:
             self.filter_item(number)
-        if self.deferred:
-            self.order_deferred()
-        else:
-            self.prioritize_covers()
+        if self.view.refilter.isActive():
+            self.view.rebuild()
+        self.prioritize_covers()
 
     def update_fetch_button(self):
         available = self.toolbar.isEnabledTo(self) and self.total_rows() > 0
         self.fetch_button.setEnabled(available and not self.view.loader.isActive())
         ready = available and not self.linked_job.isActive()
-        self.linked_button.setEnabled(ready and bool(self.view.selectedItems()))
+        self.linked_button.setEnabled(
+            ready and self.view.selectionModel().hasSelection()
+        )
         self.all_linked_button.setEnabled(ready)
 
     def images_finished(self):
         # A replacement grid can finish its cache check while old requests drain.
         if self.view.loader.cancelled:
             self.load_covers()
-        elif self.remaining and self.orientation_filter.currentIndex():
-            self.fill_timer.start()
         self.update_fetch_button()
 
     def queue_covers(self, numbers):
@@ -1225,7 +1307,7 @@ class TorrentGrid(Browser):
 
     def cover_priority(self, number):
         item = self.view.numbers[number]
-        return item.isHidden(), self.view.row(item)
+        return item.isHidden(), item.rank
 
     def prioritize_covers(self):
         unchecked = self.view.unchecked
@@ -1242,12 +1324,6 @@ class TorrentGrid(Browser):
         self.cover_queue.extend(ordered)
 
     def covers_checked(self, numbers):
-        if (
-            self.remaining
-            and self.orientation_filter.currentIndex()
-            and not self.view.unchecked
-        ):
-            self.fill_timer.start()
         items = [
             (n, self.view.pending[n])
             for n in numbers
@@ -1279,11 +1355,7 @@ class TorrentGrid(Browser):
 
     def fetch_linked(self, whole_grid):
         if whole_grid:
-            rows = (
-                list(self.deferred.values())
-                if self.deferred
-                else [item.data(Qt.UserRole) for item in self.view.tracker_order]
-            )
+            rows = PackedRows([item.info for item in self.view.tracker_order])
         else:
             rows = self.selected()
         self.linked_job.start(
@@ -1294,7 +1366,6 @@ class TorrentGrid(Browser):
         self.update_fetch_button()
 
     def fetch_images(self):
-        self.finish_rows()
         self.cover_queue.clear()
         self.awaiting_cache.clear()
         for i in range(self.view.count()):
@@ -1337,16 +1408,16 @@ class TorrentGrid(Browser):
         self.window.open_torrent(self.item_id(item))
 
     def item_id(self, item):
-        return item.data(Qt.UserRole).number
+        return item.info.number
 
     def selection(self):
-        selected = not NO_PROFILE and bool(self.view.selectedItems())
+        selected = not NO_PROFILE and self.view.selectionModel().hasSelection()
         for control, action in self.file_actions.items():
             control.setEnabled(selected)
             action.setEnabled(selected)
 
     def selected(self):
-        return [item.data(Qt.UserRole) for item in self.view.selectedItems()]
+        return list(PackedRows([item.info for item in self.view.selectedItems()]))
 
     def show_item_menu(self, position):
         item = self.view.itemAt(position)
@@ -1428,18 +1499,16 @@ class TorrentGrid(Browser):
         self.filter_rows()
 
     def update_tags(self, site, number, names):
-        if number not in self.view.numbers and number not in self.deferred:
+        if number not in self.view.numbers:
             return
         if site != self.window.site():
             return
         changed = self.tags.add_many([(number, names)])
         if changed and self.tags.active_names():
-            if self.deferred:
-                self.filter_rows()
-            else:
-                self.filter_item(number)
+            self.filter_item(number)
 
     def apply_details(self, rows):
+        rows = list(rows)
         self.tags.add_many((number, names) for number, names, cover, uploaded in rows)
         for number, names, cover, uploaded in rows:
             self.apply_cover(number, cover, uploaded)
@@ -1448,7 +1517,7 @@ class TorrentGrid(Browser):
         item = self.view.numbers[number]
         if item.uploaded is None:
             item.uploaded = uploaded
-        if cover and not item.data(Qt.UserRole).cover and item.cover_size is None:
+        if cover and not item.info.cover and item.cover_size is None:
             self.view.queue_cover(number, cover)
 
     def advance_index(self, result):

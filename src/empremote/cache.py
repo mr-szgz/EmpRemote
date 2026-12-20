@@ -11,6 +11,7 @@ from platformdirs import user_cache_path
 from PySide6.QtCore import QObject, Signal
 
 from . import APP
+from .grid_records import PAGE, PackedRows
 from .jobs import queue_cleared, stop_requested
 from .models import NO_ARTWORK, Torrent
 from .storage import DEFAULT_STORAGE, decode, encode
@@ -506,8 +507,12 @@ class Cache(QObject):
                 WHERE a.host=? ORDER BY b.page,b.position
             """,
                 [host],
-            ).fetchall()
-        return [Torrent(*row) for row in rows]
+            )
+            return PackedRows.pack(
+                Torrent(*row)
+                for batch in iter(lambda: rows.fetchmany(PAGE), [])
+                for row in batch
+            )
 
     def tag_counts(self, site):
         with self.cursor() as db:
