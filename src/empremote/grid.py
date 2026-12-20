@@ -1062,10 +1062,8 @@ class TorrentGrid(Browser):
             self.footer, "Fetch All Linked Images", lambda: self.fetch_linked(True)
         )
         self.view.itemSelectionChanged.connect(self.update_fetch_button)
-        self.linked_job = Job(
-            self, window.activity, background=True, pool=window.activity.linked_pool
-        )
-        self.linked_job.finished.connect(self.update_fetch_button)
+        self.linked_job = window.linked_job
+        self.linked_job.changed.connect(self.update_fetch_button)
         self.cover_queue = deque()
         self.awaiting_cache = set()
         self.requested_covers = set()
@@ -1350,11 +1348,19 @@ class TorrentGrid(Browser):
     def update_fetch_button(self):
         available = self.toolbar.isEnabledTo(self) and self.total_rows() > 0
         self.fetch_button.setEnabled(available and not self.view.loader.isActive())
-        ready = available and not self.linked_job.isActive()
+        queue = self.linked_job
+        ready = available and not (queue.isActive() and queue.cleared)
+        site = self.window.site()
         self.linked_button.setEnabled(
-            ready and self.view.selectionModel().hasSelection()
+            ready
+            and any(
+                (site, item.info.number) not in queue.targets
+                for item in self.view.selectedItems()
+            )
         )
-        self.all_linked_button.setEnabled(ready)
+        self.all_linked_button.setEnabled(
+            ready and any((site, n) not in queue.targets for n in self.view.numbers)
+        )
 
     def images_finished(self):
         self.manual_images = False
@@ -1419,16 +1425,21 @@ class TorrentGrid(Browser):
             self.start_images()
 
     def fetch_linked(self, whole_grid):
-        if whole_grid:
-            rows = PackedRows([item.info for item in self.view.tracker_order])
-        else:
-            rows = self.selected()
-        self.linked_job.start(
-            "Fetch All Linked Images" if whole_grid else "Fetch Linked Images",
-            partial(fetch_linked_images, self.window.cache, self.window.site(), rows),
-            None,
-        )
-        self.update_fetch_button()
+        site = self.window.site()
+        items = self.view.tracker_order if whole_grid else self.view.selectedItems()
+        targets = {
+            (site, item.info.number): item.info
+            for item in items
+            if (site, item.info.number) not in self.linked_job.targets
+        }
+        if targets:
+            rows = PackedRows(list(targets.values()))
+            self.linked_job.enqueue(
+                "Fetch All Linked Images" if whole_grid else "Fetch Linked Images",
+                partial(fetch_linked_images, self.window.cache, site, rows),
+                len(rows),
+                keys=targets,
+            )
 
     def fetch_images(self):
         self.visible_timer.stop()

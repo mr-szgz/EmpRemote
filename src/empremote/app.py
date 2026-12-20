@@ -52,7 +52,7 @@ from .cache import DEFAULT_LINKED_KB, DEFAULT_MEMORY_GIB, Cache, cache_path
 from .covers import CoverCache
 from .grid import Browser, TorrentGrid, button
 from .grid_records import PackedRows
-from .jobs import Job
+from .jobs import Job, QueueJob
 from .related import Related
 from .settings import SessionSettings, Settings
 from .status import Status
@@ -939,6 +939,7 @@ class Window(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setMovable(True)
         layout.addWidget(self.tabs)
+        self.linked_job = QueueJob(self, self.activity, pool=self.activity.linked_pool)
         self.status_page = Status(self.activity)
         self.status_page.kind = "Status"
         self.tabs.addTab(self.status_page, "Status")
@@ -1096,9 +1097,9 @@ class Window(QMainWindow):
         self.details.select(None)
         self.torrents.model.clear()
         self.tabs.blockSignals(True)
+        if self.linked_job.isActive():
+            self.linked_job.cancel_sequence()
         for tab in self.tab_widgets():
-            if isinstance(tab, TorrentGrid) and tab.linked_job.isActive():
-                tab.linked_job.cancel_sequence()
             if isinstance(tab, TorrentTab) or tab.kind == "Collage":
                 self.close_tab(tab)
         self.tabs.blockSignals(False)

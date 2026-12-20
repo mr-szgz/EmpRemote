@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-19
+
+### Changed
+
+- Shared one linked-image queue across torrent grids. Added selections joined the running job without repeating torrents or resetting progress.
+- Kept Fetch Linked Images available for new selections, including while paused. Fetch All Linked Images included filtered and offscreen torrents.
+
 ## [0.44.0] - 2026-12-19
 
 ### Changed

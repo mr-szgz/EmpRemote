@@ -1,3 +1,4 @@
+from collections import deque
 from contextvars import Context, ContextVar
 from queue import SimpleQueue
 from threading import Event
@@ -105,6 +106,10 @@ class Job(QTimer):
         self.future = pool.submit(context.run, operation, report=self.report)
         super().start(60)
 
+    def publish_progress(self, message, done, total, step):
+        self.activity.update_task(self, message, done, total, step=step)
+        self.progress.emit(done, total)
+
     def poll(self):
         if self.future is None:
             if self.ready.is_set():
@@ -115,8 +120,7 @@ class Job(QTimer):
         finished = self.future.done()
         while not self.events.empty():
             message, done, total, step = self.events.get()
-            self.activity.update_task(self, message, done, total, step=step)
-            self.progress.emit(done, total)
+            self.publish_progress(message, done, total, step)
         if not finished:
             return
         if (
@@ -144,3 +148,53 @@ class Job(QTimer):
         result = future.result()
         if not cancelled and receive is not None:
             receive(result)
+
+
+class QueueJob(Job):
+    """Append batches on the GUI thread, including while a completed future awaits polling."""
+
+    changed = Signal()
+
+    def __init__(self, owner, activity, *, pool=None):
+        super().__init__(owner, activity, background=True, pool=pool)
+        self.waiting = deque()
+        self.targets = set()
+        self.clearing.connect(self.discard)
+        self.finished.connect(self.reset_queue)
+
+    def discard(self):
+        self.waiting.clear()
+        self.changed.emit()
+
+    def reset_queue(self):
+        self.targets.clear()
+        self.discard()
+
+    def enqueue(self, name, operation, count, receive=None, *, keys=()):
+        self.targets.update(keys)
+        batch = (operation, count, receive)
+        if self.isActive():
+            self.waiting.append(batch)
+            self.total += count
+            done = self.activity.active[self].done
+        else:
+            self.offset = 0
+            self.total = count
+            done = 0
+            self.start(name, self.activate(batch), None, advance=self.advance_batch)
+        super().publish_progress(f"Queued {count:,}", done, self.total, None)
+        self.changed.emit()
+
+    def activate(self, batch):
+        operation, self.count, self.apply = batch
+        return operation
+
+    def publish_progress(self, message, done, total, step):
+        super().publish_progress(message, self.offset + done, self.total, step)
+
+    def advance_batch(self, result):
+        if self.apply is not None:
+            self.apply(result)
+        self.offset += self.count
+        if self.waiting:
+            return self.activate(self.waiting.popleft()), 0

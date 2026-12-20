@@ -3735,7 +3735,8 @@ def test_torrent_storage_and_offline_migration(tmp_path, monkeypatch):
     cache.db.close()
 
 
-def test_linked_selection_snapshot(window, qtbot, monkeypatch):
+@pytest.mark.parametrize("cross_tab", [False, True])
+def test_linked_selection_snapshot(window, qtbot, monkeypatch, cross_tab):
     from threading import Event
 
     from empremote import grid
@@ -3763,12 +3764,27 @@ def test_linked_selection_snapshot(window, qtbot, monkeypatch):
     page.linked_button.click()
     qtbot.waitUntil(started.is_set)
     page.view.clearSelection()
-    page.view.numbers[33].setSelected(True)
-    assert not page.linked_button.isEnabled() and not page.all_linked_button.isEnabled()
+    other = window.pages[1] if cross_tab else page
+    if cross_tab:
+        other.add_rows(grid_listing(window, [32, 33]).rows, index_missing=False)
+    window.tabs.setCurrentWidget(other)
+    other.view.numbers[32].setSelected(True)
+    assert not other.linked_button.isEnabled()
+    job = page.linked_job
+    assert other.linked_job is job
+    job.set_paused(True)
+    other.view.numbers[33].setSelected(True)
+    assert other.linked_button.isEnabled()
+    other.linked_button.click()
+    assert not other.linked_button.isEnabled()
+    assert window.activity.active[job].total == 3
+    assert not job.ready.is_set()
     release.set()
-    qtbot.waitUntil(lambda: not page.linked_job.isActive())
-    page.linked_button.click()
-    qtbot.waitUntil(lambda: not page.linked_job.isActive())
+    qtbot.waitUntil(lambda: job.future is None)
+    assert seen == [{31, 32}]
+    job.set_paused(False)
+    qtbot.waitUntil(lambda: not job.isActive())
+    assert seen == [{31, 32}, {33}]
     page.view.clearSelection()
     assert not page.linked_button.isEnabled()
     page.all_linked_button.click()
@@ -4137,3 +4153,31 @@ def test_visible_cover_downloads(window, qtbot, monkeypatch, mode):
     assert calls == [rows[-1].cover, SITE + "/art/402"]
     assert not view.loader.isActive()
     assert window.cover_cache.used <= window.cover_cache.limit * 1024**2
+
+
+def test_linked_append_at_completion(window, qtbot, monkeypatch):
+    from empremote import grid
+
+    page = window.pages[2]
+    page.add_rows(grid_listing(window, [51, 52, 53]).rows, index_missing=False)
+    seen = []
+
+    def download(cache, site, rows, *, report):
+        seen.extend(row.number for row in rows)
+        report("Downloaded", len(rows), len(rows))
+
+    monkeypatch.setattr(grid, "fetch_linked_images", download)
+    job = window.linked_job
+    page.view.numbers[51].setSelected(True)
+    page.linked_button.click()
+    job.future.result(timeout=3)
+    page.all_linked_button.click()
+    assert job.total == 3 and len(job.waiting) == 1
+    qtbot.waitUntil(lambda: not job.isActive())
+    assert seen == [51, 52, 53]
+    page.linked_button.click()
+    job.future.result(timeout=3)
+    page.all_linked_button.click()
+    job.clear_sequence()
+    qtbot.waitUntil(lambda: not job.isActive())
+    assert seen == [51, 52, 53, 51] and not job.targets
