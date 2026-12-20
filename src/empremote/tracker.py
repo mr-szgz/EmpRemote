@@ -444,16 +444,21 @@ def change_bookmarks(site, items, action, cache, *, report):
         auth = page.select_one('input[name="auth"]')["value"]
         known = cache.bookmark_ids(account)
         known.update(row.number for row in bookmarks(page))
+        added = []
+
+        def save_partial():
+            if added:
+                cache.store_bookmarks(account, added[::-1])
+            return cached_bookmarks(site, cache)
+
         for index, item in enumerate(items):
-            if queue_cleared():
-                return cached_bookmarks(site, cache)
-            if stop_requested():
-                return
+            if queue_cleared() or stop_requested():
+                return save_partial()
             saved = item.number in known
             if saved != (action == "add"):
                 sleep(1)
                 if stop_requested():
-                    return
+                    return save_partial()
                 report(
                     f"GET bookmarks.php {action} torrent {item.number}",
                     index,
@@ -475,13 +480,22 @@ def change_bookmarks(site, items, action, cache, *, report):
                 )
                 if response is None:
                     return
+                if action == "add":
+                    added.append(item)
             if action == "remove":
                 cache.remove_bookmarks(account, [item])
             report(f"Checked bookmark for torrent {item.number}", index + 1, len(items))
             sleep(1)
-        if stop_requested():
-            return
-        return scan_pages(client, site, cache, report)
+        if queue_cleared() or stop_requested():
+            return save_partial()
+
+        def scan_progress(message, current=0, total=0, *, step=None):
+            report(message, len(items), len(items), step=step)
+
+        listing = scan_pages(client, site, cache, scan_progress)
+        if stop_requested() and listing is None:
+            return save_partial()
+        return listing
 
 
 _downloads = WeakValueDictionary()

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-19
+
+### Changed
+
+- Queued bookmark additions and removals from all grids in click order with one progress entry.
+- Combined notification clears from the main grid and individual groups. Overlapping selections added only new targets.
+
+### Fixed
+
+- Kept completed bookmark changes and notification clears visible when stopping a job or clearing its queue.
+
 ## [0.45.0] - 2026-12-19
 
 ### Changed

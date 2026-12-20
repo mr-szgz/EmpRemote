@@ -1349,7 +1349,7 @@ class TorrentGrid(Browser):
         available = self.toolbar.isEnabledTo(self) and self.total_rows() > 0
         self.fetch_button.setEnabled(available and not self.view.loader.isActive())
         queue = self.linked_job
-        ready = available and not (queue.isActive() and queue.cleared)
+        ready = available and queue.accepting
         site = self.window.site()
         self.linked_button.setEnabled(
             ready
@@ -1509,7 +1509,7 @@ class TorrentGrid(Browser):
             item.setSelected(True)
         self.menu_number = self.item_id(item)
         for action in self.bookmark_actions:
-            action.setEnabled(not self.window.pages[0].pages_job.isActive())
+            action.setEnabled(self.window.pages[0].pages_job.accepting)
         self.item_menu.popup(self.view.viewport().mapToGlobal(position))
 
     def open_in_browser(self):
@@ -1518,16 +1518,18 @@ class TorrentGrid(Browser):
 
     def change_bookmarks(self, action):
         bookmarks = self.window.pages[0]
+        items = self.selected()
         bookmarks.start_update(
             "Update bookmarks",
             partial(
                 tracker.change_bookmarks,
                 self.window.site(),
-                self.selected(),
+                items,
                 action,
                 self.window.cache,
             ),
             bookmarks.apply_bookmark_change,
+            len(items),
         )
 
     def save(self, *, open_after=False, choose_folder=False):

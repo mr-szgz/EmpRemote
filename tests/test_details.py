@@ -2622,7 +2622,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
     open_url = Mock()
     monkeypatch.setattr(QDesktopServices, "openUrl", open_url)
     start = Mock()
-    monkeypatch.setattr(window.pages[0].pages_job, "start", start)
+    monkeypatch.setattr(window.pages[0].pages_job, "enqueue", start)
     view = page.view
     view.item(0).setSelected(True)
     view.item(1).setSelected(True)
@@ -2638,8 +2638,8 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
         open_url.reset_mock()
         actions[label].trigger()
         page.item_menu.hide()
-        _, operation, receive = start.call_args.args
-        assert start.call_args.kwargs["lock_ui"] is False
+        _, operation, count, receive = start.call_args.args
+        assert count == len(numbers)
         assert operation.func is tracker.change_bookmarks
         assert [row.number for row in operation.args[1]] == numbers
         assert operation.args[2] == action
@@ -4181,3 +4181,153 @@ def test_linked_append_at_completion(window, qtbot, monkeypatch):
     job.clear_sequence()
     qtbot.waitUntil(lambda: not job.isActive())
     assert seen == [51, 52, 53, 51] and not job.targets
+
+
+def test_queue_bookmark_edits(window, qtbot, monkeypatch):
+    from threading import Event
+
+    page, other, bookmarks = window.pages[2], window.pages[1], window.pages[0]
+    rows = grid_listing(window, [61, 62, 63]).rows
+    for grid in (page, other):
+        grid.add_rows(rows, index_missing=False)
+    started, release = Event(), Event()
+    calls = []
+    account = tracker.urlsplit(window.site()).hostname + "/1"
+
+    def change(site, items, action, cache, *, report):
+        calls.append((action, [r.number for r in items]))
+        started.set()
+        assert release.wait(5)
+        if action == "add":
+            cache.store_bookmarks(account, items)
+        else:
+            cache.remove_bookmarks(account, items)
+        report("changed", len(items), len(items))
+        return tracker.cached_bookmarks(site, cache)
+
+    monkeypatch.setattr(tracker, "change_bookmarks", change)
+
+    def submit(grid, n, action):
+        window.tabs.setCurrentWidget(grid)
+        grid.view.numbers[n].setSelected(True)
+        grid.change_bookmarks(action)
+        grid.view.clearSelection()
+
+    submit(page, 61, "add")
+    qtbot.waitUntil(started.is_set)
+    submit(other, 62, "add")
+    submit(other, 61, "remove")
+    job = bookmarks.pages_job
+    assert job.accepting and window.activity.active[job].total == 3
+    assert calls == [("add", [61])]
+    release.set()
+    qtbot.waitUntil(lambda: not job.isActive())
+    assert calls == [("add", [61]), ("add", [62]), ("remove", [61])]
+    assert window.bookmark_ids == window.cache.bookmark_ids(account) == {62}
+    submit(page, 63, "add")
+    assert job.total == 1
+    qtbot.waitUntil(lambda: not job.isActive())
+    assert window.bookmark_ids == {62, 63}
+
+
+def test_queue_notification_overlap(window, qtbot, monkeypatch):
+    from threading import Event
+
+    page = window.notifications
+    rows = grid_listing(window, [71, 72, 73, 74]).rows
+    listing = tracker.Listing(
+        window.site() + tracker.NOTIFICATIONS,
+        [("Group", rows)],
+        {},
+        tracker.urlsplit(window.site()).hostname + "/1",
+        {r.download: f"/clear/{r.number}" for r in rows},
+    )
+    window.cache.store_notifications(listing)
+    page.render(listing)
+    window.tabs.setCurrentWidget(page)
+    page.collection.setCurrentIndex(1)
+    page.open_collection()
+    group = window.tabs.currentWidget()
+    started, release = Event(), Event()
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        started.set()
+        assert release.wait(5)
+        return Mock()
+
+    client = Mock()
+    client.get.side_effect = get
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    for n in (71, 72):
+        group.view.numbers[n].setSelected(True)
+    group.clear_button.click()
+    qtbot.waitUntil(started.is_set)
+    page.view.numbers[72].setSelected(True)
+    assert not page.clear_action.isEnabled()
+    page.view.numbers[73].setSelected(True)
+    assert page.clear_action.isEnabled()
+    page.clear_action.trigger()
+    assert not page.clear_button.isEnabled()
+    assert window.batches == {page.clear_job}
+    assert window.activity.active[page.clear_job].total == 3
+    group.view.clearSelection()
+    release.set()
+    qtbot.waitUntil(lambda: not window.batches)
+    assert calls == [window.site() + f"/clear/{n}" for n in (71, 72, 73)]
+    assert set(page.view.numbers) == set(group.view.numbers) == {74}
+    assert tracker.cached_notifications(window.site(), window.cache) == page.listing
+    page.view.numbers[74].setSelected(True)
+    page.clear_button.click()
+    qtbot.waitUntil(lambda: not window.batches)
+    assert len(calls) == 4 and not group.view.numbers and not page.view.numbers
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_interrupt_bookmark_queue(window, qtbot, monkeypatch, stop):
+    from threading import Event
+
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    rows = grid_listing(window, [81, 82, 83]).rows
+    for row in rows:
+        row.cover = SITE + "/cover"
+    page.add_rows(rows, index_missing=False)
+    started, release = Event(), Event()
+    calls = []
+
+    def get(url, **kwargs):
+        if url == window_site + tracker.BOOKMARKS:
+            return Mock(
+                content=b'<div id="userinfo_username"><a href="/user.php?id=1">Test</a></div><div id="content"><input name="auth" value="fixture"></div>'
+            )
+        calls.append(kwargs["params"]["id"])
+        started.set()
+        assert release.wait(5)
+        return Mock()
+
+    window_site = window.site()
+    client = Mock()
+    client.get.side_effect = get
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
+    monkeypatch.setattr(tracker, "sleep", Mock())
+    for n in (81, 82):
+        page.view.numbers[n].setSelected(True)
+    page.change_bookmarks("add")
+    qtbot.waitUntil(started.is_set)
+    page.view.clearSelection()
+    page.view.numbers[83].setSelected(True)
+    page.change_bookmarks("add")
+    job = window.pages[0].pages_job
+    if stop:
+        job.cancel_sequence()
+    else:
+        job.clear_sequence()
+    release.set()
+    qtbot.waitUntil(lambda: not job.isActive())
+    assert calls == [81]
+    assert window.bookmark_ids == {81}
+    assert [
+        r.number for r in tracker.cached_bookmarks(window_site, window.cache).rows
+    ] == [81]

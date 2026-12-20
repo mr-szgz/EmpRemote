@@ -155,8 +155,8 @@ class QueueJob(Job):
 
     changed = Signal()
 
-    def __init__(self, owner, activity, *, pool=None):
-        super().__init__(owner, activity, background=True, pool=pool)
+    def __init__(self, owner, activity, *, pool=None, background=True):
+        super().__init__(owner, activity, background=background, pool=pool)
         self.waiting = deque()
         self.targets = set()
         self.clearing.connect(self.discard)
@@ -170,6 +170,12 @@ class QueueJob(Job):
         self.targets.clear()
         self.discard()
 
+    @property
+    def accepting(self):
+        return not self.isActive() or (
+            self.advance == self.advance_batch and not self.cleared
+        )
+
     def enqueue(self, name, operation, count, receive=None, *, keys=()):
         self.targets.update(keys)
         batch = (operation, count, receive)
@@ -181,7 +187,13 @@ class QueueJob(Job):
             self.offset = 0
             self.total = count
             done = 0
-            self.start(name, self.activate(batch), None, advance=self.advance_batch)
+            self.start(
+                name,
+                self.activate(batch),
+                None,
+                advance=self.advance_batch,
+                lock_ui=False,
+            )
         super().publish_progress(f"Queued {count:,}", done, self.total, None)
         self.changed.emit()
 
@@ -190,7 +202,9 @@ class QueueJob(Job):
         return operation
 
     def publish_progress(self, message, done, total, step):
-        super().publish_progress(message, self.offset + done, self.total, step)
+        if self.advance == self.advance_batch:
+            done, total = self.offset + done, self.total
+        super().publish_progress(message, done, total, step)
 
     def advance_batch(self, result):
         if self.apply is not None:

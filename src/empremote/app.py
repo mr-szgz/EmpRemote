@@ -344,16 +344,20 @@ class NotificationActions:
         self.update_clear_button()
 
     def update_clear_button(self):
-        count = len(self.view.selectedItems())
-        enabled = (
-            not NO_PROFILE
-            and count > 0
-            and not self.window.notifications.pages_job.isActive()
-            and not any(
-                item.download in self.window.notifications.clearing
-                for item in self.selected()
+        selected = self.selected()
+        count = len(selected)
+        enabled = False
+        if count and not NO_PROFILE and self.listing and self.listing.clear_links:
+            notifications = self.window.notifications
+            queue = notifications.clear_job
+            enabled = (
+                not notifications.pages_job.isActive()
+                and queue.accepting
+                and any(
+                    self.listing.clear_links[item.download] not in queue.targets
+                    for item in selected
+                )
             )
-        )
         for control in (self.clear_button, self.clear_action):
             control.setText(f"Clear Notifications ({count:,})")
             control.setEnabled(enabled)
@@ -444,36 +448,54 @@ class Notifications(CachedGrid, NotificationActions, Collages):
     page_received = Signal(object)
 
     def __init__(self, window):
-        self.clearing = set()
         super().__init__(window)
+        self.completed_clears = set()
+        self.clear_job = QueueJob(self, window.activity)
+        self.clear_job.changed.connect(self.update_clear_buttons)
+        self.clear_job.finished.connect(self.finish_clear)
         self.pages_job = Job(self.refresh_button, window.activity)
         self.page_received.connect(self.show_batch)
         self.pages_job.finished.connect(self.scan_finished)
 
     def start_clear(self, listing, downloads):
-        links = [listing.clear_links[download] for download in downloads]
-        self.clearing.update(downloads)
+        job = self.clear_job
+        links = list(
+            dict.fromkeys(
+                listing.clear_links[d]
+                for d in downloads
+                if listing.clear_links[d] not in job.targets
+            )
+        )
+        if not links:
+            return
+        self.window.batches.add(job)
+        self.window.update_connection()
         self.refresh_button.setEnabled(False)
-        self.update_clear_buttons()
-        completed = set()
-        job = self.window.start_batch(
+        job.enqueue(
             "Clear selected notifications",
             partial(
                 tracker.clear_notifications,
                 listing,
                 links,
                 self.window.cache,
-                completed.add,
+                self.completed_clears.add,
             ),
-            None,
+            len(links),
+            self.apply_clears,
+            keys=links,
         )
-        # Stop skips the result callback, but completed clears still apply.
-        job.finished.connect(partial(self.finish_clear, downloads, completed))
 
-    def finish_clear(self, downloads, completed):
-        self.clearing.difference_update(downloads)
-        self.refresh_button.setEnabled(not self.clearing)
-        self.cleared(completed)
+    def apply_clears(self, result=None):
+        if self.completed_clears:
+            completed = self.completed_clears.copy()
+            self.completed_clears.clear()
+            self.cleared(completed)
+
+    def finish_clear(self):
+        self.window.batches.remove(self.clear_job)
+        self.window.update_connection()
+        self.refresh_button.setEnabled(True)
+        self.apply_clears()
         self.update_clear_buttons()
 
     def update_clear_buttons(self):
@@ -646,12 +668,13 @@ class Bookmarks(CachedGrid, TorrentGrid):
         row.addStretch()
         self.count_label = QLabel()
         row.addWidget(self.count_label)
-        self.pages_job = Job(self.toolbar, window.activity)
+        self.pages_job = QueueJob(self.toolbar, window.activity, background=False)
         self.page_received.connect(self.show_batch)
         self.pages_job.finished.connect(lambda: self.refresh_button.setEnabled(True))
         self.pages_job.finished.connect(
             lambda: self.remove_snatched_button.setEnabled(True)
         )
+        self.pages_job.finished.connect(self.sync_stopped_changes)
         self.pages_job.finished.connect(self.update_fetch_button)
         self.pages_job.finished.connect(self.update_count)
         self.pages_job.finished.connect(window.update_connection)
@@ -674,11 +697,21 @@ class Bookmarks(CachedGrid, TorrentGrid):
         self.streamed += len(rows)
         self.update_count()
 
-    def start_update(self, name, operation, receive):
+    def start_update(self, name, operation, receive, count=None):
         self.refresh_button.setEnabled(False)
         self.remove_snatched_button.setEnabled(False)
         self.window.connection.setEnabled(False)
-        self.pages_job.start(name, operation, receive, lock_ui=False)
+        if count is None:
+            self.pages_job.start(name, operation, receive, lock_ui=False)
+        else:
+            self.pages_job.enqueue(name, operation, count, receive)
+
+    def sync_stopped_changes(self):
+        job = self.pages_job
+        if job.cancelled and job.advance == job.advance_batch:
+            self.apply_bookmark_change(
+                tracker.cached_bookmarks(self.window.site(), self.window.cache)
+            )
 
     def apply_bookmark_change(self, listing):
         if self.listing is None and self.window.tabs.currentWidget() is not self:
