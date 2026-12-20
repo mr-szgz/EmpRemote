@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-19
+
+### Added
+
+- Clear Filters shows all torrents in the current grid while keeping its source, sort order, layout and Selection Mode.
+
+### Changed
+
+- Each grid now remembers Selection Mode, title and tag filters, tag search and tag scope across restarts.
+- Individual collages, notification groups, rankings and Related Torrents tabs remember their own sorting and filters when reopened.
+
 ## [0.38.1] - 2026-12-19
 
 ### Fixed

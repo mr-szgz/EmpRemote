@@ -1068,6 +1068,24 @@ def grid_listing(window, numbers):
     return tracker.Listing(window.site(), rows, {})
 
 
+def test_related_view_preferences(window):
+    window.details.delay.setInterval(60000)
+    window.cache.store_sources(window.site(), grid_listing(window, [301, 302]).rows)
+    window.jump_related(301)
+    first = window.tabs.currentWidget()
+    first.select_mode.setChecked(True)
+    first.title_filter.setText("30")
+    window.close_tab(first)
+    window.jump_related(302)
+    other = window.tabs.currentWidget()
+    assert not other.select_mode.isChecked()
+    assert not other.title_filter.text()
+    window.jump_related(301)
+    restored = window.tabs.currentWidget()
+    assert restored.select_mode.isChecked()
+    assert restored.title_filter.text() == "30"
+
+
 def cache_tags(window, number, tags):
     data = details.Details(
         number, str(number), SITE + "/cover", {"Tags": tags}, [], "", []
@@ -1991,11 +2009,15 @@ def test_tag_scope_includes_deferred_notifications(window, qtbot):
     page.open_button.click()
     group = window.tabs.currentWidget()
     assert dock.page is group
+    assert dock.scope.currentText() == "All Tags"
+    dock.scope.setCurrentText("Current View")
     assert dock.counts == {"common": 100, "tail": 1}
+    dock.scope.setCurrentText("All Tags")
     window.close_tab(group)
     assert dock.page is not group
     window.tabs.setCurrentWidget(page)
     assert dock.page is page
+    assert dock.scope.currentText() == "Current View"
 
 
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])

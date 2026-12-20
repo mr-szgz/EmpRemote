@@ -78,6 +78,11 @@ class Collage(TorrentGrid):
         self.tags.indexed_changed.connect(self.update_index_button)
         self.update_count()
 
+    def restore_view(self, category, name):
+        identity = f"{self.window.site()}\0{category}\0{name}"
+        self.settings_key = "views/" + sha256(identity.encode()).hexdigest()
+        self.restore_settings(self.window.settings)
+
     def reset(self):
         super().reset()
         self.update_count()
@@ -196,6 +201,7 @@ class Collages(Collage):
         title, rows = self.listing.rows[self.collection.currentIndex() - 1]
         tab = self.group_tab(self.window)
         tab.group_name = title
+        tab.restore_view(self.kind, title)
         tab.render(
             replace(self.listing, rows=rows, pages={}),
             cached_details=self.cached_details,
@@ -304,6 +310,7 @@ class Top10(RankingGroup):
 
     def open_collection(self):
         tab = RankingGroup(self.window)
+        tab.restore_view(self.kind, self.collection.currentText())
         tab.render(self.listing)
         self.window.add_closable(tab, self.collection.currentText())
         self.window.tabs.setCurrentWidget(tab)
@@ -709,6 +716,11 @@ class Bookmarks(CachedGrid, TorrentGrid):
             self.sort_rows()
         self.update_count()
 
+    def clear_filters(self):
+        self.hide_snatched.setChecked(False)
+        self.hide_grabbed.setChecked(False)
+        super().clear_filters()
+
     def matches(self, torrent):
         if self.status_filter.currentIndex():
             return super().matches(torrent)
@@ -1023,8 +1035,9 @@ class Window(QMainWindow):
         self.settings.setValue("searchMode", self.pages[2].field.currentIndex())
         self.settings.setValue("hideSnatched", self.pages[0].hide_snatched.isChecked())
         self.settings.setValue("hideGrabbed", self.pages[0].hide_grabbed.isChecked())
-        for page in self.pages:
-            page.save_settings(self.settings)
+        for page in self.tab_widgets():
+            if isinstance(page, TorrentGrid):
+                page.save_settings(self.settings)
         order = [page.kind for page in self.tab_widgets() if page.kind != "Collage"]
         self.settings.setValue("tabOrder", order)
         active = self.tabs.currentWidget()
@@ -1126,6 +1139,7 @@ class Window(QMainWindow):
             return
         self.tabs.removeTab(self.tabs.indexOf(tab))
         if isinstance(tab, TorrentGrid):
+            tab.save_settings(self.settings)
             tab.reset()
         if tab is not self.preferences:
             self.dispose_tab(tab)
@@ -1150,6 +1164,7 @@ class Window(QMainWindow):
             origin = page.parent_kind if page.kind == "Collage" else page.kind
             page = Collage(self)
             page.parent_kind = origin
+            page.restore_view("Related Torrents", number)
             page.render(tracker.Listing(self.site(), [row], {}))
             self.add_closable(page, "Related Torrents")
             self.tabs.setCurrentWidget(page)

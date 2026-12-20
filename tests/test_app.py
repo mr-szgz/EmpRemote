@@ -1153,6 +1153,7 @@ def test_window_restore(qtbot, monkeypatch, tmp_path):
     assert restored.visualIndex(4) == 0
     assert restored.sortIndicatorSection() == 4
     assert restored.sortIndicatorOrder() == Qt.DescendingOrder
+    assert second.torrents.model.column == 4 and second.torrents.model.descending
     assert second.dockWidgetArea(second.activity) == Qt.TopDockWidgetArea
     assert second.size() == first.size()
 
@@ -1424,3 +1425,165 @@ def test_independent_groups_across_restarts(qtbot, monkeypatch, tmp_path):
     assert set(c.view.numbers) == {10, 11}
     assert n.collection.currentText() == "All notifications"
     fourth.close()
+
+
+@pytest.mark.parametrize("layout", ["Grid", "Masonry"])
+def test_saved_filters_and_local_clear(qtbot, monkeypatch, tmp_path, layout):
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "state.ini"), QSettings.IniFormat),
+    )
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(app.CachedGrid, "restore", Mock())
+    monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
+    rows = [
+        tracker.Torrent(str(n), "1 GiB", "4", "1", None, None, n) for n in (10, 11, 12)
+    ]
+
+    def launch():
+        w = app.Window()
+        qtbot.addWidget(w)
+        w.show()
+        qtbot.waitUntil(lambda: not w.activity.active)
+        w.details.delay.setInterval(60000)
+        b, n = w.pages[0], w.notifications
+        for p in (b, n):
+            p.add_rows(rows[:2], index_missing=False)
+            p.add_rows(rows[2:], index_missing=False)
+        return w, b, n
+
+    w, b, n = launch()
+    w.tabs.setCurrentWidget(b)
+    b.layout_mode.setCurrentText(layout)
+    b.select_mode.click()
+    b.hide_grabbed.click()
+    b.sort_order.setCurrentText("Title Z–A")
+    b.title_filter.setText("1")
+    b.size_filter.select_large()
+    b.tags.toggle("include")
+    b.tags.toggle("exclude", True)
+    b.tags.toggle("only", True)
+    b.tags.toggle("only")
+    w.tags_dock.scope.setCurrentIndex(2)
+    w.tags_dock.search.setText("query")
+    w.tabs.setCurrentWidget(n)
+    n.sort_order.setCurrentText("Title A–Z")
+    n.title_filter.setText("12")
+    w.tags_dock.scope.setCurrentIndex(1)
+    w.close()
+
+    w, b, n = launch()
+    assert w.tags_dock.scope.currentIndex() == 1
+    w.tabs.setCurrentWidget(b)
+    assert b.title_filter.text() == "1" and b.select_mode.isChecked()
+    assert (b.tags.included, b.tags.excluded, b.tags.exclusive) == (
+        {"include"},
+        {"exclude"},
+        "only",
+    )
+    assert b.layout_mode.currentText() == layout
+    assert all(item.isHidden() for item in b.view.numbers.values())
+    b.size_filter.clear()
+    b.update_tags(w.site(), 11, ["only"])
+    assert not b.view.numbers[11].isHidden()
+    b.title_filter.setText("absent")
+    b.clear_filters_button.click()
+    assert not b.hide_grabbed.isChecked() and not b.hide_snatched.isChecked()
+    assert not b.tags.active_names() and not w.tags_dock.clear.isEnabled()
+    assert (
+        w.tags_dock.scope.currentIndex() == 2 and w.tags_dock.search.text() == "query"
+    )
+    assert [b.item_id(b.view.item(i)) for i in range(3)] == [12, 11, 10]
+    assert not any(item.isHidden() for item in b.view.numbers.values())
+    assert n.title_filter.text() == "12"
+    for page, count in [(b, 2), (n, 1)]:
+        w.tabs.setCurrentWidget(page)
+        assert not page.selected()
+        page.clear_filters_button.click()
+        page.view.doItemsLayout()
+        for i in (0, 1):
+            qtbot.mouseClick(
+                page.view.viewport(),
+                Qt.LeftButton,
+                pos=page.view.visualItemRect(page.view.item(i)).center(),
+            )
+        assert len(page.selected()) == count
+    b.select_mode.click()
+    w.close()
+    w, b, n = launch()
+    assert (
+        not b.select_mode.isChecked()
+        and not b.title_filter.text()
+        and not b.tags.active_names()
+    )
+    assert b.tags.query == "query" and b.tags.scope == 2
+    assert not b.hide_grabbed.isChecked() and not b.hide_snatched.isChecked()
+    assert (
+        b.sort_order.currentText() == "Title Z–A"
+        and n.sort_order.currentText() == "Title A–Z"
+    )
+    w.close()
+
+
+def test_individual_grid_preferences(qtbot, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        app,
+        "QSettings",
+        lambda *args: QSettings(str(tmp_path / "views.ini"), QSettings.IniFormat),
+    )
+    monkeypatch.setattr(
+        status, "fetch_status", lambda report: ("Online", "Now", [], [])
+    )
+    monkeypatch.setattr(app.CachedGrid, "restore", Mock())
+    monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
+    rows = [
+        tracker.Torrent(str(n), "1 GiB", "4", "1", None, None, n) for n in (10, 11, 12)
+    ]
+
+    def launch():
+        w = app.Window()
+        qtbot.addWidget(w)
+        w.show()
+        qtbot.waitUntil(lambda: not w.activity.active)
+        for p in (w.pages[1], w.notifications, w.by_kind("Top 10")):
+            if p.kind == "Top 10":
+                p.limit.setValue(3)
+            p.render(tracker.Listing(w.site(), [("A/B", rows), ("A", rows)], {}))
+        return w
+
+    def open_group(w, kind, title):
+        parent = w.by_kind(kind)
+        parent.collection.setCurrentText(title)
+        parent.open_collection()
+        return w.tabs.currentWidget()
+
+    w = launch()
+    choices = [
+        ("Collages", "A/B"),
+        ("Collages", "A"),
+        ("Notifications", "A"),
+        ("Top 10", "A"),
+    ]
+    for i, (kind, title) in enumerate(choices):
+        tab = open_group(w, kind, title)
+        tab.title_filter.setText(str(i))
+        tab.sort_order.setCurrentIndex(3 + i % 2)
+        tab.select_mode.setChecked(i % 2 == 1)
+        if i < 3:
+            w.close_tab(tab)
+    w.close()
+    w = launch()
+    for i in reversed(range(4)):
+        tab = open_group(w, *choices[i])
+        assert tab.title_filter.text() == str(i)
+        assert tab.select_mode.isChecked() == bool(i % 2)
+        assert tab.sort_order.currentIndex() == 3 + i % 2
+        assert not w.by_kind(choices[i][0]).title_filter.text()
+        tab.clear_filters_button.click()
+        assert tab.item_id(tab.view.item(0)) == (12 if i % 2 else 10)
+        w.close_tab(tab)
+        assert not open_group(w, *choices[i]).title_filter.text()
+    w.close()

@@ -1,3 +1,4 @@
+import json
 from bisect import bisect_right
 from collections import deque
 from contextlib import contextmanager
@@ -621,6 +622,8 @@ class TorrentGrid(Browser):
 
     def __init__(self, window):
         super().__init__(window)
+        self.settings_key = self.kind
+        self.clearing_filters = False
         self.cached_details = None
         self.deferred = {}
         self.remaining = deque()
@@ -713,6 +716,7 @@ class TorrentGrid(Browser):
         filters.addWidget(self.size_filter)
         filters.addWidget(self.status_filter)
         filters.addWidget(self.orientation_filter)
+        self.clear_filters_button = button(filters, "Clear Filters", self.clear_filters)
         filters.addWidget(self.sort_order)
         layout.addLayout(filters)
         layout.addWidget(self.view, 1)
@@ -771,7 +775,20 @@ class TorrentGrid(Browser):
         }
 
     def restore_settings(self, settings):
-        prefix = f"grids/{self.kind}/"
+        prefix = f"grids/{self.settings_key}/"
+        if settings.contains(prefix + "selectionMode"):
+            self.select_mode.setChecked(
+                settings.value(prefix + "selectionMode", type=bool)
+            )
+        if settings.contains(prefix + "title"):
+            self.title_filter.setText(settings.value(prefix + "title"))
+        if settings.contains(prefix + "tags"):
+            tags = json.loads(settings.value(prefix + "tags"))
+            self.tags.included = set(tags["included"])
+            self.tags.excluded = set(tags["excluded"])
+            self.tags.exclusive = tags["exclusive"]
+            self.tags.scope = tags["scope"]
+            self.tags.query = tags["query"]
         for name, control in self.grid_controls().items():
             if settings.contains(prefix + name):
                 control.setCurrentIndex(settings.value(prefix + name, type=int))
@@ -789,7 +806,21 @@ class TorrentGrid(Browser):
             )
 
     def save_settings(self, settings):
-        prefix = f"grids/{self.kind}/"
+        prefix = f"grids/{self.settings_key}/"
+        settings.setValue(prefix + "selectionMode", self.select_mode.isChecked())
+        settings.setValue(prefix + "title", self.title_filter.text())
+        settings.setValue(
+            prefix + "tags",
+            json.dumps(
+                {
+                    "included": sorted(self.tags.included),
+                    "excluded": sorted(self.tags.excluded),
+                    "exclusive": self.tags.exclusive,
+                    "scope": self.tags.scope,
+                    "query": self.tags.query,
+                }
+            ),
+        )
         for name, control in self.grid_controls().items():
             settings.setValue(prefix + name, control.currentIndex())
         settings.setValue(prefix + "status", self.status_filter.currentData())
@@ -1072,7 +1103,18 @@ class TorrentGrid(Browser):
             item.setSelected(False)
         item.setHidden(hidden)
 
+    def clear_filters(self):
+        self.clearing_filters = True
+        self.title_filter.clear()
+        self.size_filter.clear()
+        self.status_filter.setCurrentIndex(0)
+        self.orientation_filter.setCurrentIndex(0)
+        self.clearing_filters = False
+        self.tags.clear_filters()
+
     def filter_rows(self):
+        if self.clearing_filters:
+            return
         for number in self.view.numbers:
             self.filter_item(number)
         if self.deferred:

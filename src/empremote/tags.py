@@ -49,6 +49,7 @@ class Tags(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.query = ""
+        self.scope = 0
         self.included = set()
         self.excluded = set()
         self.exclusive = None
@@ -180,8 +181,13 @@ class TagsDock(QDockWidget):
         )
         self.clear.clicked.connect(lambda: self.state.clear_filters())
         self.invert.clicked.connect(lambda: self.state.swap())
-        self.scope.currentIndexChanged.connect(self.refresh)
+        self.scope.currentIndexChanged.connect(self.change_scope)
         self.visibilityChanged.connect(self.refresh)
+
+    def change_scope(self, index):
+        if self.state is not None:
+            self.state.scope = index
+        self.refresh()
 
     def set_page(self, page):
         if self.page is not None:
@@ -204,6 +210,7 @@ class TagsDock(QDockWidget):
         page.view.layout_changed.connect(self.viewport_changed)
         page.view.verticalScrollBar().valueChanged.connect(self.viewport_changed)
         self.search.setText(self.state.query)
+        self.scope.setCurrentIndex(self.state.scope)
         self.paint_filters()
         self.refresh()
 
