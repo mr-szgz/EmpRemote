@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-19
+
+### Fixed
+
+- Corrected shared poster badges in Grid and Masonry to include the current torrent. A pair now shows 2 on each cover. Unique posters have no badge, and Torrent Details still lists only the other matches.
+
 ## [0.38.0] - 2026-12-19
 
 ### Changed

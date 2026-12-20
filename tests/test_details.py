@@ -3422,7 +3422,7 @@ def test_related_navigation(window, qtbot, monkeypatch, mode):
     assert group()[0].text(1) == "1"
     assert "Z 1080p (1 GiB)" in group()[0].child(0).text(1)
     assert window.related.matches(200) == {100}
-    assert not badge()
+    assert badge()
     other = grid_listing(window, [201]).rows[0]
     other.cover = first.cover
     cache.store_sources("https://other.invalid", [other])
@@ -3438,7 +3438,7 @@ def test_related_navigation(window, qtbot, monkeypatch, mode):
     cache.store_thumbnail(other.cover, poster_bytes(400, 95, True))
     cache.store_sources(site, [other])
     qtbot.waitUntil(lambda: window.related.count(100) == 1)
-    assert not badge()
+    assert badge()
     assert window.related.matches(100) == {200}
     last.cover = other.cover
     cache.store_sources(site, [last])
@@ -3819,3 +3819,55 @@ def test_linked_cutoff_and_gallery(window, qtbot, monkeypatch):
     tab.scan.click()
     qtbot.waitUntil(complete)
     assert tab.gallery.count() == 3 and len(dock.cover.frames) == 4
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_painted_poster_totals(window, qtbot, mode):
+    from PySide6.QtGui import QPainter, QPixmap
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    class BadgePainter(QPainter):
+        def drawText(self, rect, flags, text):
+            labels.append(text)
+            super().drawText(rect, flags, text)
+
+    page = window.by_kind("Search")
+    page.layout_mode.setCurrentText(mode)
+    rows = grid_listing(window, [101, 102, 103]).rows
+    shared = SITE + "/shared"
+    unique = SITE + "/different"
+    window.cache.store_thumbnail(shared, poster_bytes(400, 90))
+    window.cache.store_thumbnail(unique, poster_bytes(400, 90, True))
+    for row in rows:
+        row.cover = shared
+    page.add_rows(rows, index_missing=False)
+    qtbot.waitUntil(
+        lambda: all(not item.icon().isNull() for item in page.view.numbers.values())
+    )
+
+    def check(expected):
+        qtbot.waitUntil(
+            lambda: (
+                [window.related.count(row.number) for row in rows]
+                == [len(ids) for ids in expected]
+            )
+        )
+        for row, ids in zip(rows, expected, strict=True):
+            assert window.related.matches(row.number) == ids
+            labels.clear()
+            tile = QPixmap(208, 312)
+            option = QStyleOptionViewItem()
+            option.rect = tile.rect()
+            index = page.view.indexFromItem(page.view.numbers[row.number])
+            painter = BadgePainter(tile)
+            page.view.covers.paint(painter, option, index)
+            painter.end()
+            assert labels == ([str(len(ids) + 1)] if ids else [])
+
+    labels = []
+    check([{102, 103}, {101, 103}, {101, 102}])
+    rows[-1].cover = unique
+    window.cache.store_sources(window.site(), [rows[0], rows[0], rows[-1]])
+    check([{102}, {101}, set()])
+    window.cache.clear("thumbnails", report=Mock())
+    check([set(), set(), set()])
