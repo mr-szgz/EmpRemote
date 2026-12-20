@@ -1,6 +1,6 @@
 from collections import OrderedDict
 
-from PySide6.QtCore import QBuffer, QIODevice, QObject, Qt, Signal
+from PySide6.QtCore import QByteArray, QDataStream, QObject, Qt, Signal
 from PySide6.QtGui import QImage, QImageReader
 
 MIB = 1024**2
@@ -20,10 +20,10 @@ def read_covers(cache, urls, decode):
             image = decode_cover(data)
             results[url] = image.size(), image
         else:
-            buffer = QBuffer()
-            buffer.setData(data)
-            buffer.open(QIODevice.ReadOnly)
-            results[url] = QImageReader(buffer).size(), None
+            # QDataStream owns a native QBuffer. A Python-created device can
+            # reacquire the GIL while Qt holds the image plugin lock during paint.
+            stream = QDataStream(QByteArray(data))
+            results[url] = QImageReader(stream.device()).size(), None
     return results
 
 

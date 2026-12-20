@@ -810,7 +810,7 @@ class Bookmarks(CachedGrid, TorrentGrid):
         self.listing = replace(listing, rows=PackedRows.pack(listing.rows))
         listing = self.listing
         if self.cached_details is not None:
-            self.cached_rows(listing.rows, covers=True)
+            self.cached_rows(listing.rows)
         else:
             super().show_rows(listing)
         self.update_count()

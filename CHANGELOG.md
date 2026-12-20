@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-19
+
+### Changed
+
+- Loaded missing primary covers automatically as torrents came into view in Grid and Masonry.
+- Prioritized visible covers after scrolling or filtering and kept Fetch Images available for the entire grid.
+
+### Fixed
+
+- Fixed a Windows freeze when reading cached cover dimensions while drawing the interface.
+
 ## [0.43.0] - 2026-12-19
 
 ### Added

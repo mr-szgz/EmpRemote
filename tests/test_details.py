@@ -221,6 +221,10 @@ def store_fixture(window, number, cover):
 
 @pytest.fixture
 def window(qtbot, monkeypatch, tmp_path):
+    # Synthetic grid rows have no remote torrent metadata.
+    client = Mock()
+    client.get.return_value = Mock(headers={}, status_code=404)
+    monkeypatch.setattr(tracker, "session", lambda: nullcontext(client))
     monkeypatch.setattr(app, "cache_path", lambda: tmp_path / "data.duckdb")
     monkeypatch.setattr(
         app,
@@ -949,6 +953,7 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
 
 
 def test_parallel_detail_index(window, qtbot, monkeypatch):
+    monkeypatch.setattr(tracker, "session", auth.session)
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Event, Thread
 
@@ -2841,7 +2846,8 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
     data = b"P6\n1 1\n255\nabc"
 
     def open_image(url, timeout):
-        download.wait(3)
+        if url != SITE + "/18":
+            assert download.wait(5)
         return nullcontext(Mock(status=200, read=lambda: data))
 
     request = Mock(side_effect=open_image)
@@ -2859,16 +2865,17 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
     assert [page.item_id(page.view.item(i)) for i in range(4)] == [18, 19, 20, 17]
     assert not page.index_numbers
     qtbot.waitUntil(lambda: page.view.numbers[17].cover_size is not None)
-    request.assert_not_called()
+    qtbot.waitUntil(lambda: page.view.numbers[18].cover_size is not None)
+    request.assert_called_once_with(SITE + "/18", timeout=20)
     page.title_filter.setText("18")
     page.fetch_button.click()
-    qtbot.waitUntil(lambda: window.activity.progress.maximum() == 3)
+    qtbot.waitUntil(lambda: window.activity.progress.maximum() == 2)
     assert not page.fetch_button.isEnabled()
     download.set()
     qtbot.waitUntil(lambda: page.fetch_button.isEnabled())
     assert all(item.cover_size is not None for item in page.view.numbers.values())
     assert window.cache.thumbnail(SITE + "/20")[8:12] == b"WEBP"
-    assert "[Fetch Images] Queued 3 of 4" in window.activity.log.toPlainText()
+    assert "[Fetch Images] Queued 2 of 4" in window.activity.log.toPlainText()
     page.fetch_button.click()
     assert not page.view.loader.isActive()
     assert request.call_count == 3
@@ -3142,8 +3149,6 @@ def test_background_images_yield_to_grid(window, qtbot, monkeypatch):
         row.cover = SITE + f"/{row.number}"
     rows[-1].cover = rows[3].cover
     window.cache.store_sources(window.site(), rows)
-    page.add_rows(rows[3:5], index_missing=False)
-    qtbot.waitUntil(lambda: not page.view.unchecked)
     prefs = window.preferences
     assert not prefs.background_images.isChecked()
     prefs.background_images.click()
@@ -3168,7 +3173,8 @@ def test_background_images_yield_to_grid(window, qtbot, monkeypatch):
     prefs.save()
     assert window.settings.value("backgroundImages", type=bool)
     qtbot.waitUntil(lambda: started == [20])
-    page.fetch_button.click()
+    page.add_rows(rows[3:5], index_missing=False)
+    qtbot.waitUntil(page.view.loader.isActive)
     gates[20].set()
     qtbot.waitUntil(lambda: started == [20, 23])
     gates[23].set()
@@ -4076,3 +4082,58 @@ def test_cover_badge_status(window, qtbot, mode, dimensions, monkeypatch):
     window.cache.statuses_changed.emit(window.site(), {901: (False, True)})
     render(901)
     assert not checks
+
+
+@pytest.mark.parametrize("mode", ["Grid", "Masonry"])
+def test_visible_cover_downloads(window, qtbot, monkeypatch, mode):
+    from threading import Event
+
+    from empremote import grid, images
+
+    page = window.pages[2]
+    window.tabs.setCurrentWidget(page)
+    page.layout_mode.setCurrentText(mode)
+    view = page.view
+    view.setFixedSize(210, 120)
+    rows = grid_listing(window, range(400, 800)).rows
+    for row in rows:
+        row.cover = SITE + f"/art/{row.number}"
+    rows[2].cover = ""
+    store_fixture(window, 402, SITE + "/art/402")
+    window.cache.store_thumbnail(rows[0].cover, b"P6\n1 1\n255\nabc")
+    monkeypatch.setattr(grid, "fetch_linked_images", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(tracker, "session", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(images, "sleep", Mock())
+    gate = Event()
+    calls = []
+
+    def download(url, timeout):
+        calls.append(url)
+        if url == rows[-1].cover:
+            assert gate.wait(5)
+        return nullcontext(Mock(status=200, read=lambda: b"P6\n1 1\n255\nxyz"))
+
+    monkeypatch.setattr(images, "urlopen", download)
+    page.add_rows(rows, index_missing=False)
+    qtbot.waitUntil(lambda: rows[0].cover in window.cover_cache.images)
+    qtbot.waitUntil(lambda: not view.unchecked)
+    assert not calls
+    bar = view.verticalScrollBar()
+    for fraction in (0.2, 0.5, 0.9, 1):
+        bar.setValue(int(bar.maximum() * fraction))
+    qtbot.waitUntil(lambda: calls == [rows[-1].cover])
+    page.title_filter.setText("402")
+    qtbot.waitUntil(lambda: 402 in page.requested_covers)
+    gate.set()
+    qtbot.waitUntil(lambda: SITE + "/art/402" in window.cover_cache.images)
+    qtbot.waitUntil(lambda: not view.loader.isActive())
+    assert view.numbers[402].cover_url == SITE + "/art/402"
+    assert view.numbers[799].cover_url == rows[-1].cover
+    page.title_filter.clear()
+    bar.setValue(bar.maximum())
+    qtbot.waitUntil(lambda: rows[-1].cover in window.cover_cache.images)
+    bar.setValue(0)
+    qtbot.wait(180)
+    assert calls == [rows[-1].cover, SITE + "/art/402"]
+    assert not view.loader.isActive()
+    assert window.cover_cache.used <= window.cover_cache.limit * 1024**2

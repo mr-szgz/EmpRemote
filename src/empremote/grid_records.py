@@ -21,6 +21,7 @@ class Summary:
     uploaded: str | None
     snatched: bool | None
     grabbed: bool | None
+    has_download: bool
     block: bytes
     offset: int
 
@@ -35,6 +36,7 @@ class Summary:
             row.uploaded,
             row.snatched,
             row.grabbed,
+            bool(row.download),
             block,
             offset,
         )

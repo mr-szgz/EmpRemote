@@ -207,6 +207,7 @@ class Grid(QListView):
     itemSelectionChanged = Signal()
     currentItemChanged = Signal()
     itemDoubleClicked = Signal(object)
+    viewport_changed = Signal()
     cache_checked = Signal(list)
     cover_ready = Signal(int)
     layout_changed = Signal()
@@ -582,15 +583,18 @@ class Grid(QListView):
         self.visible_urls = {self.numbers[n].cover_url for n in visible}
         self.nearby = {}
         for n in wanted:
-            url = self.numbers[n].cover_url
-            if (
-                url
-                and (n in self.unchecked or n not in self.pending)
-                and self.memory.get(url) is None
-            ):
-                self.nearby[n] = url
+            item = self.numbers[n]
+            url = item.cover_url
+            if url:
+                cached = self.memory.get(url)
+                if cached is not None and item.cover_size is None:
+                    self.unchecked.pop(n, None)
+                    self.set_cover(n, url, cached.size(), cached)
+                elif cached is None and (n in self.unchecked or n not in self.pending):
+                    self.nearby[n] = url
         if self.nearby:
             self.timer.start(0)
+        self.viewport_changed.emit()
 
     def show_cached(self):
         if self.future is not None:
@@ -1064,6 +1068,11 @@ class TorrentGrid(Browser):
         self.linked_job.finished.connect(self.update_fetch_button)
         self.cover_queue = deque()
         self.awaiting_cache = set()
+        self.requested_covers = set()
+        self.manual_images = False
+        self.visible_timer = QTimer(self, singleShot=True, interval=120)
+        self.visible_timer.timeout.connect(self.load_covers)
+        self.view.viewport_changed.connect(self.visible_timer.start)
         self.view.cache_checked.connect(self.covers_checked)
         self.view.loader.finished.connect(self.images_finished)
         self.update_fetch_button()
@@ -1144,6 +1153,8 @@ class TorrentGrid(Browser):
         self.clear_grid()
 
     def clear_pending_images(self):
+        self.visible_timer.stop()
+        self.manual_images = False
         self.cover_queue.clear()
         self.awaiting_cache.clear()
 
@@ -1165,6 +1176,7 @@ class TorrentGrid(Browser):
 
     def clear_grid(self):
         self.clear_pending_images()
+        self.requested_covers.clear()
         self.clear_pending_index()
         self.index_position = 0
         if self.index_job.isActive():
@@ -1175,9 +1187,21 @@ class TorrentGrid(Browser):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.load_covers()
+        self.visible_timer.start()
         if self.index_numbers:
             self.index_timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if not self.manual_images:
+            self.visible_timer.stop()
+            self.drop_queued_covers()
+
+    def drop_queued_covers(self):
+        self.requested_covers.difference_update(n for n, _ in self.cover_queue)
+        if self.view.loader.isActive():
+            self.view.loader.total -= len(self.cover_queue)
+        self.cover_queue.clear()
 
     def show_rows(self, listing):
         self.listing = replace(listing, rows=PackedRows.pack(listing.rows))
@@ -1202,7 +1226,6 @@ class TorrentGrid(Browser):
         cached = self.window.cache.grid_details(self.window.site(), added)
         self.apply_details(cached)
         if index_missing:
-            self.queue_covers(added)
             self.index_numbers.extend(n for n in added if n not in self.tags.indexed)
         for number in added:
             self.filter_item(number)
@@ -1216,13 +1239,11 @@ class TorrentGrid(Browser):
     def total_rows(self):
         return self.view.count()
 
-    def cached_rows(self, rows, *, covers=False):
+    def cached_rows(self, rows):
         added = self.view.populate(rows)
         self.apply_details(
             (n, *self.cached_details[n]) for n in added if n in self.cached_details
         )
-        if covers:
-            self.queue_covers(added)
         self.filter_rows()
         if self.sort_order.currentIndex():
             self.sort_rows()
@@ -1336,13 +1357,10 @@ class TorrentGrid(Browser):
         self.all_linked_button.setEnabled(ready)
 
     def images_finished(self):
-        # A replacement grid can finish its cache check while old requests drain.
-        if self.view.loader.cancelled:
+        self.manual_images = False
+        if self.view.loader.cancelled and self.image_generation != self.view.generation:
             self.load_covers()
         self.update_fetch_button()
-
-    def queue_covers(self, numbers):
-        self.awaiting_cache.update(n for n in numbers if n in self.view.pending)
 
     def cover_priority(self, number):
         item = self.view.numbers[number]
@@ -1363,33 +1381,41 @@ class TorrentGrid(Browser):
         self.cover_queue.extend(ordered)
 
     def covers_checked(self, numbers):
-        items = [
-            (n, self.view.pending[n])
-            for n in numbers
-            if n in self.awaiting_cache and n in self.view.pending
-        ]
-        self.awaiting_cache.difference_update(numbers)
-        if items:
-            items.sort(key=lambda pair: self.cover_priority(pair[0]))
-            # Cache batches normally arrive in grid order. Only merge overlapping runs.
-            overlaps = bool(self.cover_queue) and self.cover_priority(
-                items[0][0]
-            ) < self.cover_priority(self.cover_queue[-1][0])
-            self.cover_queue.extend(items)
-            if overlaps:
-                self.sort_cover_queue()
-            if self.view.loader.isActive() and not self.view.loader.cancelled:
-                self.view.loader.total += len(items)
+        if self.awaiting_cache.intersection(numbers):
             self.load_covers()
 
     def load_covers(self):
-        if not self.isVisible() or self.view.loader.isActive():
+        if self.manual_images or not self.isVisible():
             return
-        # Background work can fill gaps while this tab is hidden.
-        self.cover_queue = deque(
-            item for item in self.cover_queue if item[0] in self.view.pending
-        )
-        if self.cover_queue:
+        loader = self.view.loader
+        if loader.isActive() and loader.cancelled:
+            return
+        visible = sorted(self.view.visible_numbers(), key=self.cover_priority)
+        indexing = {worker.number for worker in self.index_job.workers}
+        self.awaiting_cache = set(visible).intersection(self.view.unchecked)
+        # Keep the workers' shared deque. Discard unclaimed tiles after a jump.
+        self.drop_queued_covers()
+        for n in visible:
+            item = self.view.numbers[n]
+            if (
+                n in self.awaiting_cache
+                or n in self.requested_covers
+                or item.cover_size is not None
+            ):
+                continue
+            url = item.cover_url
+            if not url and (
+                not item.info.has_download
+                or n in self.tags.indexed
+                or n in indexing
+                or self.index_numbers
+            ):
+                continue
+            self.requested_covers.add(n)
+            self.cover_queue.append((n, url))
+        if loader.isActive():
+            loader.total += len(self.cover_queue)
+        elif self.cover_queue:
             self.start_images()
 
     def fetch_linked(self, whole_grid):
@@ -1405,6 +1431,7 @@ class TorrentGrid(Browser):
         self.update_fetch_button()
 
     def fetch_images(self):
+        self.visible_timer.stop()
         self.cover_queue.clear()
         self.awaiting_cache.clear()
         for i in range(self.view.count()):
@@ -1416,10 +1443,13 @@ class TorrentGrid(Browser):
             f"[Fetch Images] Queued {len(self.cover_queue):,} of {self.view.count():,} torrents"
         )
         if self.cover_queue:
+            self.manual_images = True
+            self.requested_covers.update(n for n, _ in self.cover_queue)
             self.prioritize_covers()
             self.start_images()
 
     def start_images(self):
+        self.image_generation = self.view.generation
         self.window.background_images.refresh()
         activity = self.window.activity
         self.view.loader.start(
@@ -1515,6 +1545,7 @@ class TorrentGrid(Browser):
         if self.index_numbers and not self.index_job.isActive():
             activity = self.window.activity
             numbers, self.index_numbers = self.index_numbers, []
+            self.visible_timer.start()
             self.index_job.start(
                 self.index_title,
                 activity.index_pool,
@@ -1525,6 +1556,8 @@ class TorrentGrid(Browser):
             )
 
     def index_finished(self):
+        if not self.index_job.cancelled:
+            self.visible_timer.start()
         if self.index_numbers and self.isVisible():
             self.index_timer.start()
         if (
@@ -1558,10 +1591,11 @@ class TorrentGrid(Browser):
             item.uploaded = uploaded
         if cover and not item.info.cover and item.cover_size is None:
             self.view.queue_cover(number, cover)
+            if number in self.view.wanted:
+                self.visible_timer.start()
 
     def advance_index(self, result):
         data, cached = result
-        had_cover = data.number in self.view.pending
         needs_date = self.view.numbers[data.number].uploaded is None
         self.apply_details(
             [
@@ -1573,8 +1607,6 @@ class TorrentGrid(Browser):
                 )
             ]
         )
-        if not had_cover:
-            self.queue_covers([data.number])
         item = self.view.numbers[data.number]
         hidden = item.isHidden()
         self.filter_item(data.number)
