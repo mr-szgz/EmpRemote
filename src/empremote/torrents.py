@@ -807,4 +807,6 @@ class DetailDock(QDockWidget):
         data, _ = result
         self.cover.set_primary(data)
         self.set_property_value("Orientation", cover_orientation(self.cover.pixmap()))
-        self.window.detail_cover_loaded.emit(self.number, data)
+        self.window.detail_cover_loaded.emit(
+            self.number, (self.data.cover, self.cover.pixmap().size())
+        )

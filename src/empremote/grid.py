@@ -23,10 +23,8 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
-    QIcon,
     QPainter,
     QPen,
-    QPixmap,
     QPolygon,
 )
 from PySide6.QtWidgets import (
@@ -48,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import NO_PROFILE, tracker
+from .covers import decode_cover, read_covers
 from .details import index_detail, lookup
 from .gallery import fetch_linked_images
 from .images import cover_orientation, image
@@ -71,14 +70,14 @@ class CoverDelegate(QStyledItemDelegate):
 
     def __init__(self, view, window):
         super().__init__(view)
+        self.view = view
         self.is_bookmarked = window.is_bookmarked
         self.related = window.related
         self.related.changed.connect(view.viewport().update)
 
     def sizeHint(self, option, index):
-        icon = index.data(Qt.DecorationRole)
-        if self.masonry and icon:
-            size = icon.availableSizes()[0]
+        size = self.masonry and self.view.item(index.row()).cover_size
+        if size:
             return QSize(self.width, round(self.width * size.height() / size.width()))
         return QSize(self.width, self.width * 3 // 4)
 
@@ -89,7 +88,8 @@ class CoverDelegate(QStyledItemDelegate):
             rect,
             option.palette.highlight() if selected else option.palette.alternateBase(),
         )
-        icon = index.data(Qt.DecorationRole)
+        item = self.view.numbers[index.data(Qt.UserRole).number]
+        icon = self.view.memory.get(item.cover_url)
         if not icon:
             painter.save()
             painter.setPen(
@@ -105,12 +105,11 @@ class CoverDelegate(QStyledItemDelegate):
             painter.restore()
         if icon:
             area = rect.adjusted(3, 3, -3, -3) if selected else rect
-            pixmap = icon.pixmap(icon.availableSizes()[0])
-            size = pixmap.size().scaled(area.size(), Qt.KeepAspectRatio)
+            size = icon.size().scaled(area.size(), Qt.KeepAspectRatio)
             target = QStyle.alignedRect(option.direction, Qt.AlignCenter, size, area)
             painter.save()
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
-            painter.drawPixmap(target, pixmap)
+            painter.drawImage(target, icon)
             matches = self.related.count(index.data(Qt.UserRole).number)
             if matches:
                 count = matches + 1
@@ -157,6 +156,8 @@ class TorrentItem(QListWidgetItem):
         self.setData(Qt.AccessibleTextRole, torrent.title)
         self.setData(Qt.UserRole, torrent)
         self.uploaded = torrent.uploaded
+        self.cover_url = torrent.cover
+        self.cover_size = None
         self.orientation = None
         self.deferred = False
 
@@ -189,6 +190,18 @@ class Grid(QListWidget):
         self.loader = TorrentBatch(self, window.activity)
         self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self.show_cached)
+        self.memory = window.cover_cache
+        self.pool = window.cache_pool
+        self.generation = 0
+        self.future = None
+        self.nearby = {}
+        self.wanted = set()
+        self.visible_urls = set()
+        self.memory.cleared.connect(self.forget_images)
+        self.layout_changed.connect(self.request_visible)
+        self.verticalScrollBar().valueChanged.connect(self.request_visible)
+        self.reflow = QTimer(self, interval=100, singleShot=True)
+        self.reflow.timeout.connect(self.doItemsLayout)
         self.unchecked = {}
         self.pending = {}
         self.numbers = {}
@@ -242,11 +255,11 @@ class Grid(QListWidget):
         self.updateGeometries()
         self.layout_changed.emit()
 
-    def visible_numbers(self):
+    def visible_numbers(self, margin=0):
         # Each column is ordered by tile bottom, including in Masonry.
-        viewport = self.viewport().rect()
+        viewport = self.viewport().rect().adjusted(0, -margin, 0, margin)
         for column in self.columns:
-            first = bisect_right(column, (self.verticalOffset(), self.count()))
+            first = bisect_right(column, (self.verticalOffset() - margin, self.count()))
             for i in range(first, len(column)):
                 item = self.item(column[i][1])
                 rect = self.visualItemRect(item)
@@ -256,6 +269,9 @@ class Grid(QListWidget):
                     yield item.data(Qt.UserRole).number
 
     def clear_rows(self):
+        self.generation += 1
+        self.reflow.stop()
+        self.forget_images()
         self.columns.clear()
         if self.loader.isActive():
             self.loader.cancel_sequence()
@@ -264,7 +280,8 @@ class Grid(QListWidget):
         self.pending.clear()
         self.numbers.clear()
         self.tracker_order.clear()
-        self.timer.stop()
+        if self.future is None:
+            self.timer.stop()
 
     def populate(self, rows, *, prepend=False, offset=0):
         added = []
@@ -304,33 +321,97 @@ class Grid(QListWidget):
         self.doItemsLayout()
 
     def queue_cover(self, number, url):
+        self.numbers[number].cover_url = url
         self.pending[number] = url
         self.unchecked[number] = url
         self.timer.start()
 
-    def show_cached(self):
-        batch = dict(islice(self.unchecked.items(), 64))
-        cached = self.cache.thumbnails(batch.values())
-        for number, url in batch.items():
-            del self.unchecked[number]
-            if url in cached:
-                self.set_cover(number, cached[url])
-        self.cache_checked.emit(list(batch))
-        if self.unchecked:
-            self.timer.start()
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.request_visible()
 
-    def set_cover(self, number, data):
-        pixmap = QPixmap()
-        pixmap.loadFromData(data)
+    def forget_images(self):
+        self.nearby.clear()
+        self.wanted.clear()
+        self.visible_urls.clear()
+        self.viewport().update()
+
+    def request_visible(self):
+        if not self.isVisible():
+            return
+        visible = list(self.visible_numbers())
+        wanted = dict.fromkeys(visible + list(self.visible_numbers(200)))
+        self.wanted = set(wanted)
+        self.visible_urls = {self.numbers[n].cover_url for n in visible}
+        self.nearby = {}
+        for n in wanted:
+            url = self.numbers[n].cover_url
+            if (
+                url
+                and (n in self.unchecked or n not in self.pending)
+                and self.memory.get(url) is None
+            ):
+                self.nearby[n] = url
+        if self.nearby:
+            self.timer.start(0)
+
+    def show_cached(self):
+        if self.future is not None:
+            if not self.future.done():
+                self.timer.start(2)
+                return
+            result = self.future.result()
+            self.future = None
+            if self.batch_generation == self.generation:
+                completed = []
+                for n, url in self.batch.items():
+                    item = self.numbers.get(n)
+                    if item is None or item.cover_url != url:
+                        continue
+                    self.nearby.pop(n, None)
+                    if self.unchecked.pop(n, None):
+                        completed.append(n)
+                    if url in result:
+                        size, image = result[url]
+                        if self.epoch != self.memory.generation or n not in self.wanted:
+                            image = None
+                        self.set_cover(n, url, size, image)
+                        if (
+                            image is None
+                            and n in self.wanted
+                            and url not in self.memory.images
+                        ):
+                            self.nearby[n] = url
+                if not self.unchecked and self.reflow.isActive():
+                    self.reflow.stop()
+                    self.doItemsLayout()
+                self.cache_checked.emit(completed)
+        if self.nearby or self.unchecked:
+            self.batch = dict(islice(self.nearby.items(), 12))
+            if not self.batch:
+                self.batch = dict(islice(self.unchecked.items(), 64))
+            self.batch_generation = self.generation
+            self.epoch = self.memory.generation
+            decode = {url for n, url in self.batch.items() if n in self.wanted}
+            self.future = self.pool.submit(
+                read_covers, self.cache, list(self.batch.values()), decode
+            )
+            self.timer.start(2)
+
+    def set_cover(self, number, url, size, image):
         item = self.numbers[number]
-        item.orientation = cover_orientation(pixmap)
-        if pixmap.width() > 416:
-            pixmap = pixmap.scaledToWidth(416, Qt.SmoothTransformation)
-        item.setIcon(QIcon(pixmap))
+        changed = item.cover_size != size
+        item.cover_url = url
+        item.cover_size = size
+        item.orientation = cover_orientation(size)
+        if image is not None and self.isVisible() and number in self.wanted:
+            self.memory.add(url, image, self.visible_urls)
+            self.viewport().update()
         self.pending.pop(number, None)
-        self.cover_ready.emit(number)
-        if self.covers.masonry:
-            self.scheduleDelayedItemsLayout()
+        if changed:
+            self.cover_ready.emit(number)
+            if self.covers.masonry and not self.reflow.isActive():
+                self.reflow.start()
 
 
 def fetch_cover(cache, site, number, url, done, total, *, report):
@@ -348,7 +429,7 @@ def fetch_cover(cache, site, number, url, done, total, *, report):
             return number, None
     result = image(cache, url, number, done, total, report=report)
     if result is not None:
-        return number, result[0]
+        return number, (url, decode_cover(result[0]))
 
 
 class TorrentBatch(QObject):
@@ -1081,9 +1162,11 @@ class TorrentGrid(Browser):
             and self.title_query in torrent.title.casefold()
         )
 
-    def detail_cover_loaded(self, number, data):
-        if number in self.view.numbers and self.view.numbers[number].icon().isNull():
-            self.display_image((number, data))
+    def detail_cover_loaded(self, number, cover):
+        if number in self.view.numbers and self.view.numbers[number].cover_size is None:
+            url, size = cover
+            self.view.set_cover(number, url, size, None)
+            self.view.request_visible()
 
     def cover_ready(self, number):
         if self.orientation_filter.currentIndex():
@@ -1216,7 +1299,7 @@ class TorrentGrid(Browser):
         self.awaiting_cache.clear()
         for i in range(self.view.count()):
             item = self.view.item(i)
-            if item.icon().isNull():
+            if item.cover_size is None:
                 number = self.item_id(item)
                 self.cover_queue.append((number, self.view.pending.get(number)))
         self.window.activity.write(
@@ -1244,7 +1327,10 @@ class TorrentGrid(Browser):
         number, data = result
         if data is not None:
             self.view.unchecked.pop(number, None)
-            self.view.set_cover(number, data)
+            url, image = data
+            self.view.set_cover(number, url, image.size(), image)
+            if number in self.view.wanted and url not in self.view.memory.images:
+                self.view.request_visible()
         return 0
 
     def open_item(self, item):
@@ -1362,7 +1448,7 @@ class TorrentGrid(Browser):
         item = self.view.numbers[number]
         if item.uploaded is None:
             item.uploaded = uploaded
-        if cover and not item.data(Qt.UserRole).cover and item.icon().isNull():
+        if cover and not item.data(Qt.UserRole).cover and item.cover_size is None:
             self.view.queue_cover(number, cover)
 
     def advance_index(self, result):

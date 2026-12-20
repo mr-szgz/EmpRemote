@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import NO_PROFILE
 from .cache import CACHES
+from .covers import MIB
 from .images import IMAGE_PRESETS
 from .jobs import Job
 from .maintenance import inspect_disk
@@ -98,6 +99,23 @@ class Settings(QWidget):
             "Lower quality uses less disk space."
         )
         ages.addRow("Image cache quality", self.image_quality)
+        self.covers = window.cover_cache
+        self.image_memory = QSpinBox(minimum=4, maximum=65536, suffix=" MiB")
+        self.image_memory.setMaximumWidth(145)
+        self.image_memory.setToolTip("Shared by decoded covers in all torrent grids.")
+        self.image_usage = QLabel()
+        self.clear_images = QPushButton("Clear")
+        self.clear_images.setToolTip(
+            "Release decoded grid covers. Keep images on disk."
+        )
+        self.clear_images.clicked.connect(self.covers.clear)
+        self.covers.changed.connect(self.show_usage)
+        self.show_usage()
+        controls = QHBoxLayout()
+        for control in (self.image_memory, self.image_usage, self.clear_images):
+            controls.addWidget(control)
+        controls.addStretch()
+        ages.addRow("Image cache memory limit", controls)
         self.linked_size = QSpinBox(minimum=0, maximum=2_097_151, suffix=" KB")
         self.linked_size.setMaximumWidth(145)
         self.linked_size.setToolTip(
@@ -187,6 +205,7 @@ class Settings(QWidget):
         self.age.valueChanged.connect(self.changed)
         self.image_quality.currentTextChanged.connect(self.changed)
         self.linked_size.valueChanged.connect(self.changed)
+        self.image_memory.valueChanged.connect(self.changed)
         self.memory.valueChanged.connect(self.changed)
         self.save_button.clicked.connect(self.save)
         self.reset_button.clicked.connect(self.reset)
@@ -256,12 +275,17 @@ class Settings(QWidget):
         if folder:
             self.downloads.setText(folder)
 
+    def show_usage(self):
+        self.image_usage.setText(f"{self.covers.used / MIB:,.2f} MiB used")
+        self.clear_images.setEnabled(bool(self.covers.used))
+
     def dirty(self):
         return (
             self.downloads.text() != self.downloads_folder
             or self.age.value() != self.cache.minutes
             or self.image_quality.currentText() != self.cache.image_quality
             or self.linked_size.value() != self.cache.linked_kb
+            or self.image_memory.value() != self.covers.limit
             or self.memory.value() != self.cache.memory_gib
             or self.threads.value() != self.host.activity.threads
             or self.image_threads.value() != self.host.activity.image_threads
@@ -283,10 +307,13 @@ class Settings(QWidget):
         self.age.setValue(self.cache.minutes)
         self.image_quality.setCurrentText(self.cache.image_quality)
         self.linked_size.setValue(self.cache.linked_kb)
+        self.image_memory.setValue(self.covers.limit)
         self.memory.setValue(self.cache.memory_gib)
         self.changed()
 
     def save(self):
+        self.covers.set_limit(self.image_memory.value())
+        self.host.settings.setValue("imageMemoryMiB", self.covers.limit)
         if self.memory.value() != self.cache.memory_gib:
             self.cache.set_memory_limit(self.memory.value())
             self.host.settings.setValue("cacheMemoryGiB", self.cache.memory_gib)

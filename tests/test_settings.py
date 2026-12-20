@@ -310,14 +310,18 @@ def test_linked_size_preferences(qtbot, monkeypatch, tmp_path):
     qtbot.addWidget(w)
     prefs = w.preferences
     assert prefs.linked_size.text() == "10 KB"
+    prefs.image_memory.setValue(256)
     prefs.linked_size.setValue(21)
     assert prefs.save_button.isEnabled()
     prefs.reset_button.click()
     assert prefs.linked_size.value() == 10
+    assert prefs.image_memory.value() == 128
+    prefs.image_memory.setValue(32)
     prefs.linked_size.setValue(0)
     prefs.save_button.click()
     assert w.cache.linked_kb == 0
     w.close()
     second = app.Window()
     qtbot.addWidget(second)
+    assert second.cover_cache.limit == second.preferences.image_memory.value() == 32
     assert second.cache.linked_kb == second.preferences.linked_size.value() == 0

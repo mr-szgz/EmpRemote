@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QPushButton, QTabBar, QToolTip
 
 from empremote import app, auth, browser, details, status, tracker
 from empremote.cache import key
+from empremote.covers import decode_cover
 from empremote.torrents import PropertyList
 
 SITE = "https://test.invalid"
@@ -479,7 +480,7 @@ def test_linked_work_does_not_block_covers(window, qtbot, monkeypatch, slow):
     qtbot.waitUntil(lambda: not window.details.cover.pixmap().isNull())
     page.fetch_button.click()
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
-    assert not page.view.numbers[30].icon().isNull()
+    assert page.view.numbers[30].cover_size is not None
     window.cache.store_sources(window.site(), rows[1:])
     window.preferences.background_images.click()
     window.preferences.save()
@@ -941,7 +942,7 @@ def test_automatic_bookmark_scan(window, qtbot, monkeypatch):
     ]
     assert indexed == [18, 19]
     qtbot.waitUntil(
-        lambda: all(not item.icon().isNull() for item in page.view.numbers.values())
+        lambda: all(item.cover_size is not None for item in page.view.numbers.values())
     )
     assert {row[0] for row in window.cache.history(site)} == {17, 18, 19}
     assert "3 unique bookmarks  3/3" in window.activity.log.toPlainText()
@@ -1403,15 +1404,15 @@ def test_orientation_filter(window, layout):
     assert not visible()
     assert not page.selected()
     portrait = b"P6\n2 3\n255\n" + b"abc" * 6
-    page.display_image((30, portrait))
-    page.display_image((31, b"P6\n2 2\n255\n" + b"abc" * 4))
-    page.display_image((40, portrait))
+    page.display_image((30, (str(30), decode_cover(portrait))))
+    page.display_image((31, (str(31), decode_cover(b"P6\n2 2\n255\n" + b"abc" * 4))))
+    page.display_image((40, (str(40), decode_cover(portrait))))
     assert visible() == [30]
     page.add_rows(grid_listing(window, [33]).rows, index_missing=False)
-    page.display_image((33, portrait))
+    page.display_image((33, (str(33), decode_cover(portrait))))
     assert visible() == [33, 30]
     menu.setCurrentText("Landscape")
-    page.display_image((32, b"P6\n3 2\n255\n" + b"abc" * 6))
+    page.display_image((32, (str(32), decode_cover(b"P6\n3 2\n255\n" + b"abc" * 6))))
     assert visible() == [32, 31]
     menu.setCurrentIndex(0)
     assert visible() == [33, 32, 31, 30]
@@ -1760,7 +1761,7 @@ def test_refresh_filtered_rank_order(window, qtbot, mode):
                 listing.rows = [("Group", listing.rows)]
             page.render(listing)
             for n in numbers:
-                page.display_image((n, b"P6\n1 1\n255\nabc"))
+                page.display_image((n, (str(n), decode_cover(b"P6\n1 1\n255\nabc"))))
 
         def visible(page=page):
             return [
@@ -2073,7 +2074,7 @@ def test_on_screen_tags(window, qtbot, mode):
     view.setFixedSize(650, 440)
     qtbot.waitUntil(matches_viewport)
     qtbot.waitUntil(lambda: dock.counts["shared"] > 4)
-    page.display_image((49, b"P6\n1 4\n255\n" + b"abc" * 4))
+    page.display_image((49, (str(49), decode_cover(b"P6\n1 4\n255\n" + b"abc" * 4))))
     if mode == "Masonry":
         qtbot.waitUntil(lambda: view.visualItemRect(view.numbers[49]).height() > 440)
         qtbot.waitUntil(matches_viewport)
@@ -2642,7 +2643,7 @@ def test_torrent_menu(window, qtbot, monkeypatch, mode):
 
 @pytest.mark.parametrize("mode", ["Grid", "Masonry"])
 def test_bookmark_indicator(window, qtbot, mode):
-    from PySide6.QtGui import QIcon, QPixmap
+    from PySide6.QtGui import QPixmap
 
     bookmarks, search = window.by_kind("Bookmarks"), window.by_kind("Search")
     window.tabs.setCurrentWidget(search)
@@ -2652,7 +2653,8 @@ def test_bookmark_indicator(window, qtbot, mode):
     cover = QPixmap(208, 156)
     cover.fill(Qt.red)
     item = view.item(0)
-    item.setIcon(QIcon(cover))
+    view.doItemsLayout()
+    view.set_cover(17, "fixture", cover.size(), cover.toImage())
     view.setCurrentItem(item)
     qtbot.waitUntil(lambda: window.details.data is not None)
     tree = window.details.properties
@@ -2677,7 +2679,7 @@ def test_bookmark_indicator(window, qtbot, mode):
 
 
 def test_cover_layouts(window, qtbot):
-    from PySide6.QtGui import QIcon, QPixmap
+    from PySide6.QtGui import QPixmap
 
     page = window.pages[2]
     window.tabs.setCurrentWidget(page)
@@ -2689,7 +2691,9 @@ def test_cover_layouts(window, qtbot):
         assert not item.text() and not item.toolTip()
         pixmap = QPixmap(100, height)
         pixmap.fill(Qt.red)
-        item.setIcon(QIcon(pixmap))
+        view.set_cover(
+            item.data(Qt.UserRole).number, str(height), pixmap.size(), pixmap.toImage()
+        )
     second.setSelected(True)
     rect = view.visualItemRect
     assert page.layout_mode.currentText() == "Grid"
@@ -2732,7 +2736,7 @@ def test_cached_covers_are_ready_together(window, qtbot, monkeypatch):
     search.view.setFixedSize(520, 350)
     search.render(grid_listing(window, [17, 18]))
     qtbot.waitUntil(lambda: not search.view.pending)
-    assert all(not search.view.item(i).icon().isNull() for i in range(2))
+    assert all(search.view.item(i).cover_size is not None for i in range(2))
     download.assert_not_called()
 
 
@@ -2764,13 +2768,15 @@ def test_covers_appear_during_indexing(window, qtbot, monkeypatch):
     page.render(listing)
     window.tabs.setCurrentWidget(page)
     items = page.view.numbers
-    qtbot.waitUntil(lambda: page.index_job.isActive() and not items[21].icon().isNull())
-    assert items[22].icon().isNull() and items[23].icon().isNull()
+    qtbot.waitUntil(
+        lambda: page.index_job.isActive() and items[21].cover_size is not None
+    )
+    assert items[22].cover_size is None and items[23].cover_size is None
     assert page.view.loader.isActive()
     release_index.set()
     qtbot.waitUntil(lambda: page.index_position == 3)
     release_image.set()
-    qtbot.waitUntil(lambda: all(not item.icon().isNull() for item in items.values()))
+    qtbot.waitUntil(lambda: all(item.cover_size is not None for item in items.values()))
     assert request.call_count == 3
     assert not page.view.loader.isActive()
 
@@ -2805,7 +2811,7 @@ def test_stop_restored_covers(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not window.activity.active)
     assert not page.cover_queue
     assert request.call_count <= window.activity.image_threads
-    assert all(item.icon().isNull() for item in page.view.numbers.values())
+    assert all(item.cover_size is None for item in page.view.numbers.values())
 
 
 def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
@@ -2853,7 +2859,7 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
     assert page.footer.itemAt(4).widget() is page.fetch_button
     assert [page.item_id(page.view.item(i)) for i in range(4)] == [18, 19, 20, 17]
     assert not page.index_numbers
-    qtbot.waitUntil(lambda: not page.view.numbers[17].icon().isNull())
+    qtbot.waitUntil(lambda: page.view.numbers[17].cover_size is not None)
     request.assert_not_called()
     page.title_filter.setText("18")
     page.fetch_button.click()
@@ -2861,7 +2867,7 @@ def test_refresh_then_fetch_entire_grid(window, qtbot, monkeypatch):
     assert not page.fetch_button.isEnabled()
     download.set()
     qtbot.waitUntil(lambda: page.fetch_button.isEnabled())
-    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+    assert all(item.cover_size is not None for item in page.view.numbers.values())
     assert window.cache.thumbnail(SITE + "/20")[8:12] == b"WEBP"
     assert "[Fetch Images] Queued 3 of 4" in window.activity.log.toPlainText()
     page.fetch_button.click()
@@ -2907,7 +2913,7 @@ def test_fetch_images_resolves_missing_cover_urls(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
     assert client.get.call_count == 2
     assert "No cover for torrent 18" in window.activity.log.toPlainText()
-    assert not page.view.numbers[19].icon().isNull()
+    assert page.view.numbers[19].cover_size is not None
 
 
 @pytest.mark.parametrize("action", ["stop", "disable", "switch"])
@@ -3122,7 +3128,7 @@ def test_background_cover_fills_all_matching_rows(window, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: request.called)
     qtbot.waitUntil(lambda: not window.activity.active)
     request.assert_called_once()
-    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+    assert all(item.cover_size is not None for item in page.view.numbers.values())
 
 
 def test_background_images_yield_to_grid(window, qtbot, monkeypatch):
@@ -3227,7 +3233,7 @@ def test_image_queue_follows_grid_sort(window, qtbot, monkeypatch, automatic):
     assert started[3:] == [22, 23]
     gates[20].set()
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
-    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+    assert all(item.cover_size is not None for item in page.view.numbers.values())
 
 
 def test_parallel_image_workers(window, qtbot, monkeypatch):
@@ -3273,11 +3279,11 @@ def test_parallel_image_workers(window, qtbot, monkeypatch):
     assert dock.image_pool_size == 2
     gates[0].set()
     qtbot.waitUntil(lambda: overall.value() == 2)
-    assert not page.view.numbers[22].icon().isNull()
-    assert page.view.numbers[21].icon().isNull()
+    assert page.view.numbers[22].cover_size is not None
+    assert page.view.numbers[21].cover_size is None
     gates[1].set()
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
-    assert all(not item.icon().isNull() for item in page.view.numbers.values())
+    assert all(item.cover_size is not None for item in page.view.numbers.values())
     assert dock.image_pool_size == 3 and dock.pool_size == 1
     assert general.future.running()
     release_general.set()
@@ -3308,7 +3314,7 @@ def test_new_grid_loads_while_previous_fetch_cancels(window, qtbot, monkeypatch)
         qtbot.waitUntil(lambda: request.called and not page.view.unchecked)
     release.set()
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
-    assert not page.view.numbers[51].icon().isNull()
+    assert page.view.numbers[51].cover_size is not None
 
 
 def test_parallel_fetch_reset_and_shared_cover(window, qtbot, monkeypatch):
@@ -3339,7 +3345,7 @@ def test_parallel_fetch_reset_and_shared_cover(window, qtbot, monkeypatch):
     release.set()
     qtbot.waitUntil(lambda: not page.view.loader.isActive())
     request.assert_called_once()
-    assert page.view.item(0).icon().isNull()
+    assert page.view.item(0).cover_size is None
     assert "[Fetch Images] Cancelled" in window.activity.log.toPlainText()
 
 
@@ -3830,6 +3836,7 @@ def test_painted_poster_totals(window, qtbot, mode):
             super().drawText(rect, flags, text)
 
     page = window.by_kind("Search")
+    window.tabs.setCurrentWidget(page)
     page.layout_mode.setCurrentText(mode)
     rows = grid_listing(window, [101, 102, 103]).rows
     shared = SITE + "/shared"
@@ -3839,9 +3846,7 @@ def test_painted_poster_totals(window, qtbot, mode):
     for row in rows:
         row.cover = shared
     page.add_rows(rows, index_missing=False)
-    qtbot.waitUntil(
-        lambda: all(not item.icon().isNull() for item in page.view.numbers.values())
-    )
+    qtbot.waitUntil(lambda: shared in window.cover_cache.images)
 
     def check(expected):
         qtbot.waitUntil(
@@ -3869,3 +3874,57 @@ def test_painted_poster_totals(window, qtbot, mode):
     check([{102}, {101}, set()])
     window.cache.clear("thumbnails", report=Mock())
     check([set(), set(), set()])
+
+
+def test_shared_decoded_cache(window, qtbot, monkeypatch):
+    from PySide6.QtGui import QImage
+
+    from empremote import images
+    from empremote.covers import MIB
+
+    monkeypatch.setattr(images, "urlopen", Mock(side_effect=AssertionError))
+    memory = window.cover_cache
+    monkeypatch.setattr(app.CachedGrid, "restore", Mock())
+    pages = [window.pages[0], window.pages[2]]
+    data = QImage(400, 600, QImage.Format_RGB32)
+    data.fill(Qt.red)
+    blob = images.encode_image(data, "Medium")
+    urls = [SITE + f"/art/{i}" for i in range(7)]
+    for url in urls:
+        window.cache.store_thumbnail(url, blob)
+    for i, page in enumerate(pages):
+        window.tabs.setCurrentWidget(page)
+        page.layout_mode.setCurrentIndex(i)
+        rows = grid_listing(window, range(101 + i * 3, 105 + i * 3)).rows
+        for row in rows:
+            row.cover = urls[row.number - 101]
+        page.add_rows(rows, index_missing=False)
+        qtbot.waitUntil(lambda i=i: len(memory.images) == 4 + 3 * i)
+    assert (
+        memory.used
+        == sum(image.sizeInBytes() for image in memory.images.values())
+        > 4 * MIB
+    )
+    window.open_settings()
+    tab = window.preferences
+    qtbot.waitUntil(lambda: not tab.job.isActive())
+    assert tab.image_usage.text() == f"{memory.used / MIB:.2f} MiB used"
+    tab.image_memory.setValue(4)
+    tab.save_button.click()
+    assert 0 < memory.used <= 4 * MIB
+    assert window.settings.value("imageMemoryMiB", type=int) == 4
+    tab.clear_images.click()
+    assert not memory.images and memory.used == 0
+    assert tab.image_usage.text() == "0.00 MiB used"
+    assert window.cache.thumbnails(urls) == dict.fromkeys(urls, blob)
+    for page in pages:
+        window.tabs.setCurrentWidget(page)
+        qtbot.waitUntil(
+            lambda page=page: all(
+                item.cover_url in memory.images for item in page.view.numbers.values()
+            )
+        )
+        assert all(i.orientation == "Portrait" for i in page.view.numbers.values())
+        page.fetch_images()
+        assert not page.view.loader.isActive()
+        assert memory.used <= 4 * MIB

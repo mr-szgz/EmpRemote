@@ -48,6 +48,7 @@ from .activity import Activity
 from .background import BackgroundImages
 from .browser import SITE, login
 from .cache import DEFAULT_LINKED_KB, DEFAULT_MEMORY_GIB, Cache, cache_path
+from .covers import CoverCache
 from .grid import Browser, TorrentGrid, button
 from .jobs import Job
 from .related import Related
@@ -854,6 +855,7 @@ class Window(QMainWindow):
         view_menu = self.menuBar().addMenu("View")
         view_menu.addAction(self.activity.toggleViewAction())
         self.activity.write(f"EmpRemote {version('empremote')} started")
+        self.cover_cache = CoverCache(self)
         self.cache_pool = ThreadPoolExecutor(max_workers=1)
         self.destroyed.connect(partial(self.cache_pool.shutdown, wait=False))
         self.startup = StartupProgress(self)

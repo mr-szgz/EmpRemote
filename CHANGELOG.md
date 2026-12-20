@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-19
+
+### Added
+
+- Added a shared image cache memory limit, live usage and a Clear button in Settings → Cache. Clearing decoded covers kept disk images intact.
+
+### Changed
+
+- Moved grid cover reads and decoding off the UI thread and prioritized visible covers across tabs.
+- Kept cover dimensions and orientation available after eviction and grouped Masonry layout updates.
+
 ## [0.40.0] - 2026-12-19
 
 ### Changed

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from empremote import app, status, tracker
 from empremote.cache import key
+from empremote.covers import decode_cover
 from empremote.images import image
 
 SITE = "https://test.invalid"
@@ -1059,7 +1060,9 @@ def test_grid_filters_across_restarts(qtbot, monkeypatch, tmp_path):
     search.update_statuses(second.site(), {1: (True, True), 2: (True, True)})
     assert all(item.isHidden() for item in search.view.numbers.values())
     for row in rows:
-        search.display_image((row.number, b"P6\n1 2\n255\nabcdef"))
+        search.display_image(
+            (row.number, (str(row.number), decode_cover(b"P6\n1 2\n255\nabcdef")))
+        )
     assert search.view.numbers[3].isHidden()
     search.update_statuses(second.site(), {3: (True, True)})
     assert [n for n, item in search.view.numbers.items() if not item.isHidden()] == [
@@ -1068,7 +1071,7 @@ def test_grid_filters_across_restarts(qtbot, monkeypatch, tmp_path):
     ]
     bookmarks.render(tracker.Listing(second.site(), rows, {}), cached_details={})
     bookmarks.update_statuses(second.site(), {4: (True, True)})
-    bookmarks.display_image((4, b"P6\n1 1\n255\nabc"))
+    bookmarks.display_image((4, (str(4), decode_cover(b"P6\n1 1\n255\nabc"))))
     assert not bookmarks.view.numbers[4].isHidden()
     search.orientation_filter.setCurrentIndex(0)
     search.status_filter.setCurrentIndex(0)
