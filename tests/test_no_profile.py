@@ -27,6 +27,22 @@ class TestWindow(original):
     def __init__(self):
         super().__init__()
         assert self.preferences.downloads_folder == ""
+        from PySide6.QtWidgets import QGroupBox
+        groups = self.preferences.form_widget.findChildren(QGroupBox)
+        assert [g.title() for g in groups] == ["Cache","Storage"]
+        assert groups[1].isAncestorOf(self.preferences.table)
+        assert self.preferences.storage.findData("files")==-1
+        self.cache.store_torrent_by_key("test", b"sample")
+        self.preferences.storage.setCurrentText("Zstd 3")
+        assert self.cache.migration_needed()
+        stats = self.cache.migrate_torrents(report=Mock())
+        assert stats["torrent_files"][0] == 1
+        assert self.cache.torrent_by_key("test") == b"sample"
+        assert not self.cache.migration_needed()
+        assert self.cache.clear("torrent_files",report=Mock())["torrent_files"] == (0,0)
+        self.preferences.age.setValue(12)
+        self.preferences.reset()
+        assert self.preferences.age.value() == self.cache.minutes
         db = self.cache.db
         assert db.execute("PRAGMA database_list").fetchone()[2] is None
         assert db.execute("SELECT current_setting('temp_directory')").fetchone() == ("",)

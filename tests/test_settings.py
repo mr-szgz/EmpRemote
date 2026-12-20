@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 from platformdirs import user_downloads_path
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QFileDialog, QGroupBox, QMessageBox, QPushButton
 
 from empremote import app, status
 from empremote.cache import Cache
@@ -30,6 +30,17 @@ def test_settings(qtbot, monkeypatch, tmp_path):
     assert w.tabs.currentWidget() is tab
     qtbot.waitUntil(lambda: not tab.job.isActive())
     assert tab.rows["thumbnails"][0].text() == "1"
+    groups = tab.form_widget.findChildren(QGroupBox)
+    assert [g.title() for g in groups] == ["Cache", "Storage", "Database maintenance"]
+    assert all(
+        groups[0].isAncestorOf(w)
+        for w in (tab.memory, tab.age, tab.image_quality, tab.linked_size)
+    )
+    assert groups[1].isAncestorOf(tab.table)
+    assert all(
+        tab.table.isAncestorOf(w)
+        for w in (tab.storage, tab.migrate, tab.total, tab.all)
+    )
     assert tab.memory.value() == 4
     tab.memory.setValue(6)
     assert tab.save_button.isEnabled()

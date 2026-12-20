@@ -5,6 +5,7 @@ from PySide6.QtCore import QLocale, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -15,7 +16,6 @@ from PySide6.QtWidgets import (
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
-    QWidget,
 )
 
 from . import legacy
@@ -38,44 +38,31 @@ class FocusHelp:
         super().focusOutEvent(event)
 
 
-class Hint(FocusHelp, QLabel):
-    pass
-
-
 class ActionButton(FocusHelp, QPushButton):
     pass
 
 
-class Action(QWidget):
-    def __init__(self, title, hint, description):
-        super().__init__()
-        self.description = description
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 4)
-        row = QHBoxLayout()
-        layout.addLayout(row)
+class Action:
+    def __init__(self, grid, title, consequence=""):
+        row = grid.rowCount()
         self.button = ActionButton(title, enabled=False)
-        self.figures = QLabel(wordWrap=True)
-        row.addWidget(self.button)
-        row.addWidget(self.figures, 1)
-        self.hint = Hint(hint, wordWrap=True)
-        self.hint.setFocusPolicy(Qt.StrongFocus)
-        self.hint.setAccessibleName(title)
-        layout.addWidget(self.hint)
+        self.button.setToolTip(consequence)
+        self.button.setAccessibleDescription(consequence)
+        grid.addWidget(self.button, row, 0)
+        self.values = [QLabel() for _ in range(3)]
+        for column, label in enumerate(self.values, 1):
+            grid.addWidget(label, row, column, Qt.AlignRight)
         self.stage = QLabel(wordWrap=True)
         self.bar = QProgressBar()
-        layout.addWidget(self.stage)
-        layout.addWidget(self.bar)
+        grid.addWidget(self.stage, row + 1, 0, 1, 4)
+        grid.addWidget(self.bar, row + 2, 0, 1, 4)
         self.bar.hide()
         self.stage.hide()
 
-    def show_state(self, text, disabled):
-        self.figures.setText(text)
-        self.button.setEnabled(not disabled)
-        tip = f"{self.description} {disabled}".strip()
-        for widget in (self, self.hint, self.button):
-            widget.setToolTip(tip)
-            widget.setAccessibleDescription(tip)
+    def show_state(self, enabled, file_size="", reclaimable="", temporary=""):
+        self.button.setEnabled(enabled)
+        for label, value in zip(self.values, (file_size, reclaimable, temporary)):
+            label.setText(value)
 
     def progress(self, text, done, total):
         self.stage.setText(text)
@@ -93,20 +80,14 @@ class ReviewDialog(QDialog):
         self.resize(740, 520)
         layout = QVBoxLayout(self)
         unique = sum(r.current is None for r in review.items)
-        layout.addWidget(
-            QLabel(
-                f"{unique:,} unique · {len(review.items) - unique:,} conflicting · {sum(review.counts.values()) - len(review.items):,} identical"
-            )
-        )
-        layout.addWidget(
-            QLabel(
-                "Select missing records to import. Older bookmarks may have been removed deliberately. "
-                "Selecting a bookmark also imports its missing torrent record and account mapping. "
-                "Checked conflicts are saved in a separate DuckDB file beside the cache. Current values stay unchanged. "
-                "Nothing is sent to the tracker or deleted.",
-                wordWrap=True,
-            )
-        )
+        summary = QHBoxLayout()
+        layout.addLayout(summary)
+        for label, count in (
+            ("Missing", unique),
+            ("Conflicts", len(review.items) - unique),
+            ("Identical", sum(review.counts.values()) - len(review.items)),
+        ):
+            summary.addWidget(QLabel(f"{label}  {count:,}"))
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Category or record", "Action when selected"])
         self.tree.setColumnWidth(0, 450)
@@ -128,6 +109,15 @@ class ReviewDialog(QDialog):
                 group.setFlags(
                     group.flags() | Qt.ItemIsAutoTristate | Qt.ItemIsUserCheckable
                 )
+                if record.table == "bookmarks" and not conflict:
+                    group.setToolTip(
+                        1, "Also imports missing torrent records and account mappings."
+                    )
+                if conflict:
+                    group.setToolTip(
+                        1,
+                        "Saves older values in a separate DuckDB file. Current values stay unchanged.",
+                    )
                 groups[group_key] = group
             key = " / ".join(map(str, record.key))
             child = QTreeWidgetItem(
@@ -136,7 +126,6 @@ class ReviewDialog(QDialog):
             child.setCheckState(0, Qt.Unchecked)
             child.setToolTip(0, child.text(0))
             if conflict:
-                child.setText(1, "Keep current and save older copy")
                 child.setToolTip(1, f"Current {record.current}\nLegacy {record.old}")
             self.entries[record] = child
         for group in groups.values():
@@ -178,43 +167,27 @@ class Maintenance(QGroupBox):
         self.timer = QTimer(self, interval=50)
         self.timer.timeout.connect(self.finished)
         self.stage.connect(self.progress)
-        layout = QVBoxLayout(self)
-        layout.addWidget(
-            QLabel(
-                "The Caches section shows logical data sizes. DuckDB can reuse free blocks inside a database file. "
-                "Compaction returns space to Windows. Legacy compaction and removal estimates overlap.",
-                wordWrap=True,
-            )
-        )
+        grid = QGridLayout(self)
+        for col, title in enumerate(("File size", "Reclaimable", "Temporary space"), 1):
+            grid.addWidget(QLabel(title, wordWrap=True), 0, col, Qt.AlignRight)
+            grid.setColumnStretch(col, 1)
         self.active = Action(
-            "Compact database",
-            "Return unused space to Windows while keeping cached items.",
-            "Pauses cache access while copying and checking all tables. Needs temporary space for the rebuilt database. External torrent files stay in place.",
+            grid, "Compact active database", "Pauses cache access during the rebuild."
         )
-        self.older = Action(
-            "Compact legacy database",
-            "Shrink the older cache and keep its contents.",
-            "Uses temporary space for a verified copy of empremote.duckdb. The active cache stays intact. No items are imported or removed.",
-        )
+        self.older = Action(grid, "Compact legacy database")
         self.review = Action(
-            "Review legacy cache…",
-            "Review older items before deciding whether to remove the legacy database.",
-            "Compares records locally. Imports need space for selected items and saved conflicts. Cache writes pause during import. Removal requires a separate confirmation.",
+            grid, "Review legacy cache…", "Importing pauses cache writes."
         )
+        self.remove = ActionButton("Remove legacy database…")
+        self.remove.setToolTip("Permanently deletes skipped records.")
+        grid.addWidget(self.remove, grid.rowCount(), 0)
+        self.remove.hide()
         self.cleanup = Action(
+            grid,
             "Remove old installers",
-            "Remove obsolete downloads and keep your app and cached items.",
-            "Only completed EmpRemote installers older than the installed version qualify. Skips current, pending and in-progress updates. No temporary copy or cache pause.",
+            "Keeps current and pending updates and unfinished downloads.",
         )
         self.rows = [self.active, self.older, self.review, self.cleanup]
-        for row in self.rows:
-            layout.addWidget(row)
-        self.remove = ActionButton("Remove legacy database…")
-        self.remove.setToolTip(
-            "Permanently remove the reviewed database, including skipped items. The active cache and separately saved conflicts stay in place."
-        )
-        self.remove.hide()
-        self.review.layout().addWidget(self.remove)
         self.active.button.clicked.connect(
             lambda: self.run(
                 self.active, partial(compact, self.cache, False), self.compacted
@@ -237,22 +210,27 @@ class Maintenance(QGroupBox):
         active, older, count, volume = stats
         for row, disk in [(self.active, active), (self.older, older)]:
             if disk is None:
-                row.show_state("No legacy database", "No legacy database was found.")
+                row.show_state(False)
             else:
                 row.show_state(
-                    f"File {size(disk.size)} · reusable {size(disk.free)} ({disk.free:,} bytes) · temporary estimate {size(disk.temporary)}",
-                    "" if disk.free else "There are no free blocks to reclaim.",
+                    bool(disk.free),
+                    size(disk.size),
+                    size(disk.free),
+                    size(disk.temporary),
                 )
         self.review.show_state(
-            f"Removal estimate {size(older.size)}" if older else "No legacy database",
-            "" if older else "No legacy database was found.",
+            older is not None, reclaimable="Full file on removal" if older else ""
         )
+        self.older.button.setVisible(older is not None)
+        for label in self.older.values:
+            label.setVisible(older is not None)
+        self.review.values[0].setText("" if older else "No legacy database")
         if not older:
             self.remove.hide()
-        self.cleanup.show_state(
-            f"{count:,} files · {size(volume)} recoverable",
-            "" if count else "No obsolete installers were found.",
+        self.cleanup.button.setText(
+            f"Remove old installers ({count:,})" if count else "Remove old installers"
         )
+        self.cleanup.show_state(bool(count), reclaimable=size(volume))
 
     def progress(self, message, done, total):
         self.running.progress(message, done, total)
@@ -292,12 +270,10 @@ class Maintenance(QGroupBox):
 
     def compacted(self, sizes):
         before, after = sizes
-        self.result(
-            f"{size(before)} → {size(after)} · recovered {before - after:,} bytes"
-        )
+        self.result(f"Previously {size(before)}. Recovered {size(before - after)}.")
 
     def recovered(self, amount):
-        self.result(f"Recovered {amount:,} bytes")
+        self.result(f"Recovered {size(amount)}")
 
     def start_review(self):
         self.run(self.review, partial(legacy.review, self.cache), self.choose)
@@ -312,7 +288,7 @@ class Maintenance(QGroupBox):
                 self.verified,
             )
         else:
-            self.result("Review cancelled. No changes made.")
+            self.result("Review cancelled.")
 
     def verified(self, result):
         self.verification, archive = result
@@ -335,7 +311,7 @@ class Maintenance(QGroupBox):
         review = self.verification
         message = (
             f"Delete {legacy_path(self.cache)} permanently?\n"
-            f"{review.stamp[1]:,} bytes. {len(review.items):,} records differ from the active cache. "
+            f"{size(review.stamp[1])}. {len(review.items):,} records differ from the active cache. "
             "Skipped items will be lost. Separately saved copies stay in place."
         )
         if (

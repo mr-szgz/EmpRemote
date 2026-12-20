@@ -215,12 +215,20 @@ def test_settings_maintenance(qtbot, monkeypatch, tmp_path):
     assert not panel.remove.isVisible()
     assert not panel.older.button.isEnabled()
     w.resize(820, 600)
-    panel.older.hint.setFocus()
-    assert panel.older.hint.toolTip()
-    assert panel.older.hint.focusPolicy() == Qt.StrongFocus
+    panel.review.button.setFocus()
+    assert panel.review.button.toolTip()
+    assert panel.review.button.focusPolicy() == Qt.StrongFocus
+    active = maintenance.inspect_disk(w.cache)[0]
+    assert [label.text() for label in panel.active.values] == [
+        maintenance_ui.size(n) for n in (active.size, active.free, active.temporary)
+    ]
+    assert panel.older.values[0].text() == maintenance_ui.size(old.stat().st_size)
+    assert panel.review.values[0].text() == ""
     for row in panel.rows:
         assert row.button.width() >= row.button.sizeHint().width()
-        assert row.hint.height() >= row.hint.heightForWidth(row.hint.width())
+        for value in row.values:
+            assert value.width() >= value.sizeHint().width()
+        assert not row.stage.isVisible() and not row.bar.isVisible()
     release = Event()
     cleanup = maintenance.remove_installers
 
@@ -236,7 +244,7 @@ def test_settings_maintenance(qtbot, monkeypatch, tmp_path):
     assert not panel.review.button.isEnabled() and not tab.storage.isEnabled()
     release.set()
     qtbot.waitUntil(idle)
-    assert "8 bytes" in panel.cleanup.stage.text()
+    assert maintenance_ui.size(8) in panel.cleanup.stage.text()
     assert not panel.cleanup.button.isEnabled()
 
     def choose(dialog):
@@ -256,9 +264,18 @@ def test_settings_maintenance(qtbot, monkeypatch, tmp_path):
     panel.remove.click()
     assert old.exists()
     assert str(old) in prompt.call_args.args[2]
-    assert f"{old.stat().st_size:,}" in prompt.call_args.args[2]
+    assert maintenance_ui.size(old.stat().st_size) in prompt.call_args.args[2]
     panel.remove.click()
     qtbot.waitUntil(idle)
     assert not old.exists()
     assert not panel.review.button.isEnabled()
     assert not panel.remove.isVisible()
+    assert not panel.older.button.isVisible()
+    assert (
+        sum(
+            label.text() == "No legacy database"
+            for row in panel.rows
+            for label in row.values
+        )
+        == 1
+    )

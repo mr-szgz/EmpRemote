@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-19
+
 ### Changed
 
+- Separated Cache preferences from the Storage table in Settings.
+- Aligned database sizes, reclaimable space and temporary space estimates in Database maintenance. Removed repeated descriptions and duplicate size labels.
 - Renamed “Preview link lifetime” to “Reuse image link scans for” in Settings and added a tooltip explaining when links are rescanned.
 
 ## [0.37.0] - 2026-12-19
